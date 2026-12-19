@@ -1,0 +1,11 @@
+__pycache__/
+.venv/
+.env
+node_modules/
+
+# Exclude frontend prototype
+/frontend -prototype/
+/frontend -prototype.zip
+
+# Exclude reference project
+/Filly- We going to use this as ref/

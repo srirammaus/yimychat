@@ -1,0 +1,11 @@
+import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Field, InspectorSection, BranchRows } from "./Fields";
+
+export default function LogicInspector({ node, setConfig, setBranchTarget, ctx }) {
+  const config = node.config || {};
+  if (node.type === "delay") return <div className="space-y-4"><InspectorSection title="Wait"><div className="grid grid-cols-2 gap-2"><Field label="Amount"><Input type="number" min="1" value={config.amount || 1} onChange={(event) => setConfig({ amount: Number(event.target.value) })}/></Field><Field label="Unit"><Select value={config.unit || "minutes"} onValueChange={(value) => setConfig({ unit: value })}><SelectTrigger><SelectValue/></SelectTrigger><SelectContent>{["minutes", "hours", "days"].map((unit) => <SelectItem key={unit} value={unit}>{unit}</SelectItem>)}</SelectContent></Select></Field></div></InspectorSection><InspectorSection title="Outcomes"><BranchRows branches={node.branches || []} nodes={ctx.nodes} setBranchTarget={setBranchTarget}/></InspectorSection></div>;
+  const rules = config.rules || [];
+  const update = (index, patch) => setConfig({ rules: rules.map((rule, i) => i === index ? { ...rule, ...patch } : rule) });
+  return <div className="space-y-4"><InspectorSection title="Condition"><div className="space-y-2">{rules.map((rule, index) => <div key={index} className="grid gap-2"><Field label="Field"><Input value={rule.field || ""} onChange={(event) => update(index, { field: event.target.value })}/></Field><Field label="Operator"><Select value={rule.operator || "contains"} onValueChange={(value) => update(index, { operator: value })}><SelectTrigger><SelectValue/></SelectTrigger><SelectContent>{["contains", "equals", "not_equals", "starts_with", "is_set"].map((value) => <SelectItem key={value} value={value}>{value.replaceAll("_", " ")}</SelectItem>)}</SelectContent></Select></Field><Field label="Value"><Input value={rule.value || ""} onChange={(event) => update(index, { value: event.target.value })}/></Field></div>)}</div></InspectorSection><InspectorSection title="Branches"><BranchRows branches={node.branches || []} nodes={ctx.nodes} setBranchTarget={setBranchTarget}/></InspectorSection></div>;
+}

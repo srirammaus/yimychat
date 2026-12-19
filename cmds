@@ -1,0 +1,18 @@
+# Backend terminal in backend
+.\.venv\Scripts\python.exe -m uvicorn core.api:app --reload
+# Worker terminal in YimyChat
+.\backend\.venv\Scripts\python.exe -m worker.worker
+# Frontend terminal in Frontend
+npm run dev
+
+# Separate monitor terminal in YimyChat. Restart API and worker after migration.
+.\backend\.venv\Scripts\python.exe -m worker.monitor
+# For email alerts set SMTP_HOST, SMTP_PORT (587), SMTP_FROM, KT_ALERT_EMAIL
+# and SMTP_USER / SMTP_PASSWORD if needed in backend/.env. Requires STARTTLS.
+# REPLY_TTL_MINUTES defaults to 1440.
+# After 006_identity check Channels & Connections for each existing session.
+# Only confirm a known original number. Use new number archives the previous
+# connection and requires copying and publishing selected flows again.
+If your virtual environment is inactive, activate it first:
+.\.venv\Scripts\Activate.ps1
+alembic upgrade head

@@ -1,0 +1,5 @@
+import { NODE_TYPES, NODE_TONES, nodeSummary } from '@/lib/yimy/nodeCatalog';
+export default function NodeCard({ node, selected, onClick, issueCount = 0 }) {
+  const meta = NODE_TYPES[node.type] || NODE_TYPES.message; const tone = NODE_TONES[node.type] || NODE_TONES.message; const Icon = meta.icon;
+  return <button onClick={onClick} className={`w-full rounded-xl border bg-card p-4 text-left shadow-sm transition hover:shadow-md ${selected ? `ring-2 ring-primary ${tone.border}` : 'border-border'}`}><div className="flex items-center gap-2"><span className={`grid h-8 w-8 place-items-center rounded-lg ${tone.iconWrap}`}><Icon className="h-4 w-4"/></span><span className="flex-1"><span className="block text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">{meta.label}</span><span className="mt-0.5 block text-sm font-semibold">{node.title}</span></span>{issueCount > 0 && <span className="rounded-full bg-amber-100 px-2 py-1 text-xs text-amber-900">{issueCount}</span>}</div><p className="mt-3 line-clamp-2 text-xs text-muted-foreground">{nodeSummary(node)}</p></button>;
+}

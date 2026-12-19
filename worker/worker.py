@@ -1,0 +1,203 @@
+"""Run from the repository root with python -m worker.worker."""
+import logging
+import os
+from sqlalchemy.dialects.postgresql import insert
+from core.models import heartbeat
+from core.identity import observe, record
+
+import time
+from datetime import timedelta
+from uuid import uuid4
+
+
+from sqlalchemy import and_, func, or_, select, tuple_
+
+from core.db import engine, tenant_session
+from core.models import connections, conversations, delivery_attempts, jobs, messages, workspaces
+from .engine.turns import turn
+from providers.registry import PROVIDERS, capabilities
+
+RETRIES = (5, 30, 120)
+LEASE = timedelta(seconds=60)
+log = logging.getLogger("worker")
+
+
+def claim():
+    now = func.now()
+    earlier = jobs.alias("earlier")
+    # A retry keeps its original place in this conversation's delivery queue.
+    blocked = select(earlier.c.id).where(
+        earlier.c.conversation_id == jobs.c.conversation_id,
+        earlier.c.status.in_(["pending", "running", "review", "failed"]),
+        or_(and_(jobs.c.kind == "send", earlier.c.kind == "send",
+                 tuple_(earlier.c.created_at, earlier.c.id) < tuple_(jobs.c.created_at, jobs.c.id)),
+            and_(jobs.c.kind != "send", earlier.c.kind.in_(["inbound", "timer"]),
+                 tuple_(earlier.c.due_at, earlier.c.id) < tuple_(jobs.c.due_at, jobs.c.id)))
+    ).exists()
+    with engine.begin() as conn:
+        job = conn.execute(select(jobs).join(workspaces, workspaces.c.id == jobs.c.workspace_id)
+            .join(conversations, conversations.c.id == jobs.c.conversation_id)
+            .join(connections, connections.c.id == conversations.c.connection_id)
+            .where(connections.c.status == "WORKING", connections.c.identity_status == "verified",
+                   workspaces.c.status == "active", workspaces.c.storage_route == "shared",
+                   jobs.c.kind.in_(["inbound", "timer", "send"]), ~blocked,
+                   or_(and_(jobs.c.status == "pending", jobs.c.due_at <= now),
+                       and_(jobs.c.status == "running", jobs.c.lease_until <= now)))
+            .order_by(jobs.c.due_at, jobs.c.id).limit(1)
+            .with_for_update(of=jobs, skip_locked=True)).first()
+        if job:
+            return conn.execute(jobs.update().where(jobs.c.id == job.id).values(
+                status="running", lease_token=uuid4(), lease_until=now + LEASE).returning(jobs)).one()
+
+
+def owns(conn, job):
+    return conn.scalar(select(jobs.c.id).where(jobs.c.id == job.id,
+        jobs.c.lease_token == job.lease_token, jobs.c.status == "running").with_for_update())
+
+
+def finish(conn, job, status="done", error=None, delay=0, attempts=None):
+    conn.execute(jobs.update().where(jobs.c.id == job.id, jobs.c.lease_token == job.lease_token)
+        .values(status=status, lease_until=None, lease_token=None, last_error=error,
+                attempts=job.attempts if attempts is None else attempts,
+                due_at=func.clock_timestamp() + timedelta(seconds=delay)))
+
+
+def current_connection(conn, job):
+    return conn.execute(select(connections).join(conversations,
+        conversations.c.connection_id == connections.c.id).where(
+        conversations.c.id == job.conversation_id).with_for_update(of=connections)).one()
+
+
+def deliver(job):
+    mid = job.payload_json["message_id"]
+    with tenant_session(job.workspace_id) as conn:
+        channel = current_connection(conn, job)
+        if not owns(conn, job):
+            return
+        row = conn.execute(select(messages.c.payload_json, conversations.c.provider_contact_id,
+            connections.c.channel, connections.c.provider, connections.c.endpoint_ref, connections.c.session_name, connections.c.status, connections.c.capabilities_json)
+            .select_from(messages).join(conversations, conversations.c.id == messages.c.conversation_id)
+            .join(connections, connections.c.id == messages.c.connection_id)
+            .where(messages.c.id == mid, messages.c.conversation_id == job.conversation_id,
+                   messages.c.direction == "outbound")).one()
+        attempt = conn.scalar(select(delivery_attempts.c.id).where(
+            delivery_attempts.c.message_id == mid, delivery_attempts.c.finished_at.is_(None)))
+        provider = PROVIDERS.get(row.provider)
+        if not attempt:
+            ttl = int(os.getenv("REPLY_TTL_MINUTES", "1440"))
+            if job.created_at + timedelta(minutes=ttl) <= conn.scalar(select(func.now())):
+                conn.execute(messages.update().where(messages.c.id == mid).values(delivery_state="expired"))
+                finish(conn, job, "expired", "too_old")
+                record(conn, channel, "REPLY_EXPIRED")
+                return
+            if provider is None:
+                finish(conn, job, "failed", "unknown_provider")
+                return
+            if channel.status != "WORKING" or not provider.ready(row):
+                finish(conn, job, "pending", "disconnected", 15)
+                return
+            attempt = conn.scalar(delivery_attempts.insert().values(workspace_id=job.workspace_id,
+                application_id=job.application_id, message_id=mid, attempt_no=job.attempts + 1,
+                started_at=func.now()).returning(delivery_attempts.c.id))
+            recover = False
+        else:
+            recover = True
+
+    if recover:
+        outcome, reference, error = "review", None, "expired_attempt"
+    elif row.payload_json.get("step", "message") not in capabilities(row)["steps"]:
+        outcome, reference, error = "failed", None, "unsupported"
+    else:
+        with tenant_session(job.workspace_id) as conn:
+            channel = current_connection(conn, job)
+            if not owns(conn, job):
+                return
+            if channel.status == "WORKING":
+                try:
+                    channel = observe(conn, channel, *provider.identity(channel))
+                except Exception:
+                    channel = observe(conn, channel, "UNAVAILABLE")
+            if channel.status != "WORKING":
+                conn.execute(delivery_attempts.delete().where(delivery_attempts.c.id == attempt))
+                finish(conn, job, "pending", "identity_check", 15)
+                return
+            outcome, reference, error = provider.deliver_text(job.workspace_id, row, row.payload_json["text"])
+    with tenant_session(job.workspace_id) as conn:
+        if not owns(conn, job):
+            return
+        if outcome == "retry" and job.attempts >= len(RETRIES):
+            outcome = "failed"
+        conn.execute(delivery_attempts.update().where(delivery_attempts.c.id == attempt)
+            .values(finished_at=func.now(), outcome=outcome, provider_reference=reference, error_code=error))
+        conn.execute(messages.update().where(messages.c.id == mid)
+            .values(delivery_state=outcome, provider_message_id=reference))
+        status = {"accepted": "done", "retry": "pending"}.get(outcome, outcome)
+        finish(conn, job, status, error, RETRIES[job.attempts] if outcome == "retry" else 0, job.attempts + 1)
+
+
+def process_one():
+    job = claim()
+    if not job:
+        return False
+    try:
+        if job.kind == "send":
+            deliver(job)
+        else:
+            with tenant_session(job.workspace_id) as conn:
+                channel = current_connection(conn, job)
+                if owns(conn, job):
+                    if channel.status != "WORKING":
+                        conn.execute(jobs.update().where(jobs.c.id == job.id).values(
+                            status="pending", lease_token=None, lease_until=None))
+                        return True
+                    turn(conn, job)
+                    finish(conn, job)
+    except Exception as exc:
+        log.error("Job %s failed (%s)", job.id, type(exc).__name__)
+        with engine.begin() as conn:
+            if owns(conn, job):
+                if job.kind == "send":
+                    # Reclaim any unfinished attempt without repeating the network request.
+                    finish(conn, job, "pending", type(exc).__name__, 60)
+                else:
+                    finish(conn, job, "failed", type(exc).__name__)
+    return True
+
+
+def health():
+    with engine.connect() as conn:
+        rows = conn.execute(select(connections).join(workspaces, workspaces.c.id == connections.c.workspace_id)
+            .where(workspaces.c.status == "active", connections.c.provider.in_(list(PROVIDERS)))).all()
+    for item in rows:
+        with tenant_session(item.workspace_id) as conn:
+            row = conn.execute(select(connections).where(connections.c.id == item.id)
+                .with_for_update(skip_locked=True)).first()
+            if not row or row.status in ("ARCHIVED", "RELEASED", "DISCONNECTED"):
+                continue
+            try:
+                result = PROVIDERS[row.provider].identity(row)
+            except Exception:
+                result = "UNAVAILABLE", None
+            observe(conn, row, *result)
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO)
+    next_check = 0
+    while True:
+        try:
+            if time.monotonic() >= next_check:
+                next_check = time.monotonic() + 60
+                with engine.begin() as conn:
+                    conn.execute(insert(heartbeat).values(id=1, last_seen=func.now()).on_conflict_do_update(
+                        index_elements=["id"], set_={"last_seen": func.now()}))
+                health()
+            if not process_one():
+                time.sleep(1)
+        except Exception as exc:
+            log.error("Worker unavailable (%s)", type(exc).__name__)
+            time.sleep(5)
+
+
+
+

@@ -1,0 +1,8 @@
+import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Field, InspectorSection, BranchRows } from "./Fields";
+
+export default function MiscInspector({ node, setConfig, setBranchTarget, ctx }) {
+  if (node.type === "end") return <div className="space-y-4"><InspectorSection title="Finish journey"><Field label="Outcome"><Select value={node.config.outcome || "Closed"} onValueChange={(value) => setConfig({ outcome: value })}><SelectTrigger><SelectValue/></SelectTrigger><SelectContent>{["Closed", "Resolved", "Completed", "Transferred"].map((value) => <SelectItem key={value} value={value}>{value}</SelectItem>)}</SelectContent></Select></Field></InspectorSection></div>;
+  return <div className="space-y-4"><InspectorSection title="Start automation"><Field label="Automation"><Select value={node.config.automationId || "none"} onValueChange={(value) => setConfig({ automationId: value === "none" ? "" : value })}><SelectTrigger><SelectValue placeholder="Choose an automation"/></SelectTrigger><SelectContent><SelectItem value="none">No automation selected</SelectItem>{ctx.automations.filter((item) => item.id !== ctx.automationId).map((item) => <SelectItem key={item.id} value={item.id}>{item.name}</SelectItem>)}</SelectContent></Select></Field><Field label="Step title"><Input value={node.title || ""} onChange={(event) => ctx.update({ title: event.target.value })}/></Field></InspectorSection><InspectorSection title="Next"><BranchRows branches={node.branches || []} nodes={ctx.nodes} setBranchTarget={setBranchTarget}/></InspectorSection></div>;
+}
