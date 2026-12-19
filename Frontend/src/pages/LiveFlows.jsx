@@ -24,8 +24,8 @@ export default function LiveFlows() {
     }
   }
 
-  async function copy(flow) {
-    const connection = channels.find(item => item.connected);
+  async function copy(flow, connection) {
+
     if (!connection) return;
     setBusy(true);
     try {
@@ -53,8 +53,8 @@ export default function LiveFlows() {
       className="flex justify-between rounded-xl border bg-card p-5 hover:border-primary">
       <strong>{flow.name}</strong><span>{flow.nodes.length} steps · {flow.published_version_id ? "Published version available" : "Draft"}</span>
     </Link>
-      {!channels.some(c => c.id === flow.connection_id) && channels.some(c => c.connected) &&
-        <button className="text-sm text-primary" disabled={busy} onClick={() => copy(flow)}>Copy draft to connected number</button>}
+      {!channels.some(c => c.id === flow.connection_id) && channels.filter(c => c.connected).map(c =>
+        <button key={c.id} className="mr-4 text-sm text-primary" disabled={busy} onClick={() => copy(flow, c)}>Copy draft to {c.label}</button>)}
     </div>)}
   </section>;
 }

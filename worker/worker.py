@@ -1,8 +1,7 @@
 """Run from the repository root with python -m worker.worker."""
 import logging
 import os
-from sqlalchemy.dialects.postgresql import insert
-from core.models import heartbeat
+from .heartbeat import beat, MAIN
 from core.identity import observe, record
 
 import time
@@ -22,7 +21,7 @@ LEASE = timedelta(seconds=60)
 log = logging.getLogger("worker")
 
 
-def claim():
+def claim(transport="waha"):
     now = func.now()
     earlier = jobs.alias("earlier")
     # A retry keeps its original place in this conversation's delivery queue.
@@ -38,7 +37,7 @@ def claim():
         job = conn.execute(select(jobs).join(workspaces, workspaces.c.id == jobs.c.workspace_id)
             .join(conversations, conversations.c.id == jobs.c.conversation_id)
             .join(connections, connections.c.id == conversations.c.connection_id)
-            .where(connections.c.status == "WORKING", connections.c.identity_status == "verified",
+            .where(connections.c.provider == transport, connections.c.status == "WORKING", connections.c.identity_status == "verified",
                    workspaces.c.status == "active", workspaces.c.storage_route == "shared",
                    jobs.c.kind.in_(["inbound", "timer", "send"]), ~blocked,
                    or_(and_(jobs.c.status == "pending", jobs.c.due_at <= now),
@@ -114,14 +113,24 @@ def deliver(job):
                 return
             if channel.status == "WORKING":
                 try:
-                    channel = observe(conn, channel, *provider.identity(channel))
+                    if hasattr(provider, "prepare"):
+                        client, state, account = provider.prepare(conn, channel)
+                        channel = observe(conn, channel, state, account)
+                    else:
+                        client = None
+                        channel = observe(conn, channel, *provider.identity(channel))
                 except Exception:
                     channel = observe(conn, channel, "UNAVAILABLE")
             if channel.status != "WORKING":
                 conn.execute(delivery_attempts.delete().where(delivery_attempts.c.id == attempt))
                 finish(conn, job, "pending", "identity_check", 15)
                 return
-            outcome, reference, error = provider.deliver_text(job.workspace_id, row, row.payload_json["text"])
+            if client is None:
+                outcome, reference, error = provider.deliver_text(job.workspace_id, row, row.payload_json["text"])
+            else:
+                outcome, reference, error = provider.send(client, row.provider_contact_id, row.payload_json["text"])
+                if error == "VERIFY":
+                    observe(conn, channel, "VERIFY")
     with tenant_session(job.workspace_id) as conn:
         if not owns(conn, job):
             return
@@ -135,8 +144,8 @@ def deliver(job):
         finish(conn, job, status, error, RETRIES[job.attempts] if outcome == "retry" else 0, job.attempts + 1)
 
 
-def process_one():
-    job = claim()
+def process_one(transport="waha"):
+    job = claim(transport)
     if not job:
         return False
     try:
@@ -167,7 +176,7 @@ def process_one():
 def health():
     with engine.connect() as conn:
         rows = conn.execute(select(connections).join(workspaces, workspaces.c.id == connections.c.workspace_id)
-            .where(workspaces.c.status == "active", connections.c.provider.in_(list(PROVIDERS)))).all()
+            .where(workspaces.c.status == "active", connections.c.provider == "waha")).all()
     for item in rows:
         with tenant_session(item.workspace_id) as conn:
             row = conn.execute(select(connections).where(connections.c.id == item.id)
@@ -188,9 +197,7 @@ if __name__ == "__main__":
         try:
             if time.monotonic() >= next_check:
                 next_check = time.monotonic() + 60
-                with engine.begin() as conn:
-                    conn.execute(insert(heartbeat).values(id=1, last_seen=func.now()).on_conflict_do_update(
-                        index_elements=["id"], set_={"last_seen": func.now()}))
+                beat(MAIN)
                 health()
             if not process_one():
                 time.sleep(1)

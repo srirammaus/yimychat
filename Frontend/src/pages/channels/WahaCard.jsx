@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { MessageCircle, Unplug } from "lucide-react";
 import { useYimy } from "../../lib/yimy/store";
 import { request } from "../../lib/yimy/apiClient";
@@ -16,6 +16,14 @@ export function WahaCard({ connection }) {
   const [busy, setBusy] = useState(false);
   const [attempt, setAttempt] = useState(0);
 
+  const recovered = useRef(false);
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    setSlow(false);
+    if (info.status !== "STARTING") return;
+    const timeout = setTimeout(() => setSlow(true), 30000);
+    return () => clearTimeout(timeout);
+  }, [info.status]);
   useEffect(() => {
     if (!id || busy) return;
     const controller = new AbortController();
@@ -24,16 +32,24 @@ export function WahaCard({ connection }) {
       try {
         const result = await request(base + id, { signal: controller.signal });
         if (controller.signal.aborted) return;
+        if (result.status === "WORKING") recovered.current = false;
+        if (["FAILED", "STOPPED"].includes(result.status) && !recovered.current) {
+          setInfo({ ...result, status: "STARTING" });
+          const recovery = await request(base + id + "/recover", { ...post({}), signal: controller.signal });
+          if (controller.signal.aborted) return;
+          recovered.current = true;
+          result.status = recovery.status;
+        }
         setInfo(result);
-        setMessage(previous => previous === "Reconnecting to WhatsApp…" ||
+        setMessage(previous => previous === "Connection unavailable. Checking again in 5 seconds…" ||
           previous === "WAHA unavailable. Check the service and retry." ? "" : previous);
         updateConnection({ id, channel: "whatsapp", provider: "waha", status: result.status, capabilities_json: result.capabilities, steps: result.steps, connected: result.connected, content: result.content, choices: result.choices });
-        if (!controller.signal.aborted) timer = setTimeout(refresh, result.qr ? 5000 : 10000);
+        if (!controller.signal.aborted) timer = setTimeout(refresh, result.status === "STARTING" ? 2000 : result.qr ? 5000 : 10000);
       } catch (error) {
         if (!controller.signal.aborted) {
-          setInfo({});
-          if (error.status === 503 || !error.status) {
-            setMessage("Reconnecting to WhatsApp…");
+          setInfo({ status: "UNAVAILABLE" });
+          if (error.status >= 500 || !error.status) {
+            setMessage("Connection unavailable. Checking again in 5 seconds…");
             timer = setTimeout(refresh, 5000);
           } else {
             setMessage(error.message);
@@ -132,6 +148,8 @@ export function WahaCard({ connection }) {
         <label>Test phone number including country code<input className={field} name="phone" type="tel" autoComplete="tel" required placeholder="+91 98765 43210" onChange={() => setMessage("")} /></label>
         <button className={button} disabled={busy}>Send test message</button>
       </form> :
+      info.qr || (info.status === "STARTING" && !slow) || (id && !info.status) ? null :
+      info.status === "UNAVAILABLE" ? <button className={button} disabled={busy} onClick={() => action()}>Retry connection</button> :
       <button className={button} disabled={busy} onClick={() => action()}>{offline ? "Reconnect WhatsApp" : id ? "Retry pairing" : "Connect WhatsApp"}</button>}
     {working && <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-4">
       <p className="text-sm text-muted-foreground">Disconnecting pauses automations on this number.</p>

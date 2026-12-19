@@ -16,3 +16,5 @@ npm run dev
 If your virtual environment is inactive, activate it first:
 .\.venv\Scripts\Activate.ps1
 alembic upgrade head
+# Instagram pilot worker in YimyChat, separate from worker.worker
+.\backend\.venv\Scripts\python.exe -m worker.instagram

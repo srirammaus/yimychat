@@ -1,3 +1,4 @@
+import { InstagramCard } from "./channels/InstagramCard";
 import { WahaCard } from "./channels/WahaCard";
 import { useAuth } from "../lib/AuthContext";
 import { useEffect, useState } from "react";
@@ -46,6 +47,7 @@ export function AccountForm() {
 
 const channels = [
   { channel: "whatsapp", provider: "waha", Card: WahaCard },
+  { channel: "instagram", provider: "instagrapi", Card: InstagramCard },
   { channel: "whatsapp", provider: "meta", label: "WhatsApp Cloud API" },
   { channel: "instagram", provider: "meta", label: "Instagram" },
   { channel: "messenger", provider: "meta", label: "Messenger" },

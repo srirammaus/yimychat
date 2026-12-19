@@ -20,7 +20,7 @@ export const NODE_TYPES = {
     requires: [],
   },
   message: {
-    label: "WhatsApp message",
+    label: "Send message",
     icon: MessageSquare,
     description: "Send text, media or supported rich content.",
     requires: ["channel"],

@@ -10,6 +10,7 @@ from email.message import EmailMessage
 from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
 from core.db import engine
+from .heartbeat import MAIN, INSTAGRAM
 from core.models import events, heartbeat, memberships, users, workspaces
 
 log = logging.getLogger("monitor")
@@ -47,26 +48,43 @@ def dispatch():
 
 
 def check():
+    expected = {MAIN: "Main worker"}
+    if os.getenv("INSTAGRAPI_APP_IDS", "").strip():
+        expected[INSTAGRAM] = "Instagram worker"
     try:
         with engine.connect() as conn:
-            active = conn.scalar(select(heartbeat.c.last_seen > func.now() - timedelta(minutes=3)))
-        return "healthy" if active else "worker heartbeat missing"
+            active = set(conn.scalars(select(heartbeat.c.id).where(
+                heartbeat.c.last_seen > func.now() - timedelta(minutes=3))))
+        return {name for key, name in expected.items() if key not in active}
     except SQLAlchemyError:
-        return "database unavailable"
+        return {"Database"}
+
+
+def notify(previous):
+    missing = check()
+    # A database outage hides worker state. Preserve prior alerts until readable.
+    if "Database" in missing:
+        missing |= previous
+    changes = []
+    for name in sorted(missing - previous):
+        changes.append(name + (" unavailable" if name == "Database" else " heartbeat missing"))
+    for name in sorted(previous - missing):
+        changes.append(name + " recovered")
+    if changes:
+        body = "\n".join(changes)
+        log.warning("%s", body)
+        if os.getenv("SMTP_HOST") and os.getenv("KT_ALERT_EMAIL"):
+            email(os.environ["KT_ALERT_EMAIL"], body)
+    return missing
 
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
-    previous = "healthy"
+    previous = set()
     while True:
         try:
-            state = check()
-            if state != previous:
-                log.warning(state)
-                if os.getenv("SMTP_HOST") and os.getenv("KT_ALERT_EMAIL"):
-                    email(os.environ["KT_ALERT_EMAIL"], state)
-                previous = state
-            if os.getenv("SMTP_HOST") and state != "database unavailable":
+            previous = notify(previous)
+            if os.getenv("SMTP_HOST") and "Database" not in previous:
                 dispatch()
         except Exception as exc:
             log.error("Monitor error: %s", type(exc).__name__)
