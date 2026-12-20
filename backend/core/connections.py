@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from .inbound import enqueue
+from .channel_access import require_channel
 from .session_admin import lock, start
 
 from providers import waha
@@ -32,6 +33,7 @@ def routes(require_app):
     @router.post("/apps/{app_id}/waha/pair")
     def pair(app_id: UUID, tenant=Depends(require_app)):
         with tenant_session(tenant) as conn:
+            require_channel(conn, tenant, "whatsapp.waha")
             lock(conn, tenant)
             row = conn.execute(select(connections).where(connections.c.provider == "waha",
                 connections.c.workspace_id == tenant, connections.c.status != "ARCHIVED")).first()
@@ -48,11 +50,13 @@ def routes(require_app):
             start(row)
             observe(conn, row, "STARTING")
             return {"id": row.id}
-    def lookup(conn, app_id, cid):
+    def lookup(conn, app_id, cid, disconnecting=False):
         row = conn.execute(select(connections).where(connections.c.application_id == app_id,
             connections.c.id == cid, connections.c.provider == "waha", connections.c.status != "ARCHIVED").with_for_update()).first()
         if not row:
             raise HTTPException(404, "Connection unavailable")
+        if not disconnecting:
+            require_channel(conn, row.workspace_id, "whatsapp.waha")
         return row
 
     @router.get("/apps/{app_id}/waha/{cid}")
@@ -89,7 +93,7 @@ def routes(require_app):
     def disconnect(app_id: UUID, cid: UUID, tenant=Depends(require_app), user=Depends(current_user)):
         with tenant_session(tenant) as conn:
             lock(conn, tenant)
-            row = lookup(conn, app_id, cid)
+            row = lookup(conn, app_id, cid, disconnecting=True)
             if row.status in ("DISCONNECTED", "RELEASED"):
                 return {"status": row.status}
             with waha.route(tenant, row.endpoint_ref):
@@ -165,6 +169,7 @@ def routes(require_app):
         with tenant_session(tenant) as conn:
             row = conn.execute(select(connections).where(connections.c.id == cid,
                 connections.c.provider == "waha", connections.c.session_name == event.get("session")).with_for_update()).first()
+            require_channel(conn, tenant, "whatsapp.waha")
             if not row or row.status in ("DISCONNECTED", "RELEASED", "ARCHIVED"):
                 raise HTTPException(403, "Invalid session")
             with waha.route(tenant, row.endpoint_ref):

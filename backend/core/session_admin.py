@@ -70,6 +70,8 @@ def manage(tenant: UUID, cid: UUID, action: Literal["refresh", "restart", "disco
         account = None
         state = row.status
         if action == "restart":
+            from .channel_access import require_channel
+            require_channel(conn, tenant, "whatsapp.waha")
             start(row, restart=True)
             state = "STARTING"
         elif action != "refresh" or state not in ("RELEASED", "DISCONNECTED"):

@@ -21,6 +21,7 @@ import Register from '@/pages/Register';
 import ForgotPassword from '@/pages/ForgotPassword';
 import ResetPassword from '@/pages/ResetPassword';
 import { HomePage, ContactsPage, BroadcastsPage, BusinessActionsPage, SetupPage } from '@/components/yimy/DataPages';
+import ChannelManagement from "./pages/channels/ChannelManagement";
 import LiveFlows from "./pages/LiveFlows";
 import Builder from '@/pages/Builder';
 
@@ -41,6 +42,7 @@ const AuthenticatedApp = () => {
     <Route element={<AppShell />}>
       <Route path="/" element={<WorkspaceSummary />} />
       <Route path="/channels" element={<WhatsApp />} />
+      {user.is_platform_admin && <Route path="/platform/channels" element={<ChannelManagement />} />}
       <Route path="/automations" element={<LiveFlows />} />
       <Route path="/automations/:id" element={<Builder />} />
     </Route>

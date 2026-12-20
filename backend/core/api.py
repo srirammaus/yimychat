@@ -9,7 +9,7 @@ from sqlalchemy import select
 from .access import COOKIE, LIFETIME, authorized_workspaces, current_user, digest
 from .passwords import Credentials, Registration, authenticate
 from .db import engine, tenant_session
-from providers.registry import describe
+from .channel_access import policies, visible, routes as access_routes
 from .models import applications, connections, flows, memberships, workspaces
 from .platform_admin import router
 from .session_model import sessions
@@ -76,23 +76,25 @@ def require_app(app_id: UUID, user=Depends(current_user)):
 @app.get("/apps/{app_id}/workspace")
 def workspace(app_id: UUID, tenant=Depends(require_app)):
     with tenant_session(tenant) as conn:
+        access = dict(conn.execute(policies(tenant)).all())
         application = conn.execute(select(applications).where(applications.c.id == app_id)).mappings().one()
         channels = conn.execute(select(connections.c.id, connections.c.channel, connections.c.provider,
             connections.c.status, connections.c.capabilities_json).where(connections.c.application_id == app_id, connections.c.status != "ARCHIVED")).mappings().all()
         summaries = conn.execute(select(flows).where(flows.c.application_id == app_id)).mappings().all()
-    return {"tenant_id": tenant, "application": application, "connections": [describe(c) for c in channels], "flows": summaries}
+    return {"tenant_id": tenant, "application": application, "connections": [visible(c, access) for c in channels], "flows": summaries}
 
 
 @app.get("/apps/{app_id}/connections/{connection_id}/capabilities")
 @app.get("/apps/{app_id}/connections/{connection_id}")
 def connection(app_id: UUID, connection_id: UUID, tenant=Depends(require_app)):
     with tenant_session(tenant) as conn:
+        access = dict(conn.execute(policies(tenant)).all())
         record = conn.execute(select(connections.c.id, connections.c.channel, connections.c.provider, connections.c.status,
             connections.c.capabilities_json).where(connections.c.application_id == app_id,
             connections.c.id == connection_id)).mappings().first()
     if record is None:
         raise HTTPException(404, "Connection unavailable")
-    return describe(record)
+    return visible(record, access)
 
 
 
@@ -100,6 +102,7 @@ def connection(app_id: UUID, connection_id: UUID, tenant=Depends(require_app)):
 
 from .connections import routes
 app.include_router(routes(require_app))
+app.include_router(access_routes(require_app))
 from .instagram_connections import routes as instagram_routes
 app.include_router(instagram_routes(require_app))
 

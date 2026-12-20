@@ -23,7 +23,7 @@ class InstagramTest(unittest.TestCase):
         path = base + "/instagrapi"
         data = {"username":"pilot", "password":"private"}
         self.assertEqual(client.post(path+"/connect", json=data).status_code, 403)
-        self.enterContext(patch.dict("os.environ", INSTAGRAM_SESSION_KEY=Fernet.generate_key().decode(), INSTAGRAPI_APP_IDS=aid))
+        self.enterContext(patch.dict("os.environ", INSTAGRAM_SESSION_KEY=Fernet.generate_key().decode()))
         ig = factory.return_value
         ig.get_settings.return_value = {"cookies":{"sessionid":"sensitive"}}
         ig.account_info.return_value = Obj(pk=123, username="pilot")
@@ -49,6 +49,16 @@ class InstagramTest(unittest.TestCase):
             self.assertEqual(conn.scalars(select(messages.c.provider_event_id).where(messages.c.connection_id==cid)).all(), ["new"])
         self.assertFalse(process_one())
         self.assertTrue(process_one("instagrapi"))
+        from core.models import channel_overrides, applications
+        with engine.begin() as conn:
+            tenant = conn.scalar(select(applications.c.workspace_id).where(applications.c.id == aid))
+            conn.execute(channel_overrides.insert().values(workspace_id=tenant, key="instagram.instagrapi", enabled=False))
+        self.assertFalse(process_one("instagrapi"))
+        ig.direct_send.assert_not_called()
+        self.assertEqual(client.post(path+"/connect", json=data).status_code, 403)
+        self.assertFalse(client.get(base+"/connections/"+cid).json()["connected"])
+        with engine.begin() as conn:
+            conn.execute(channel_overrides.delete().where(channel_overrides.c.workspace_id==tenant))
         self.assertTrue(process_one("instagrapi"))
         ig.direct_send.assert_called_once_with("Welcome", user_ids=[456])
         ig.account_info.return_value = Obj(pk=999,username="pilot")

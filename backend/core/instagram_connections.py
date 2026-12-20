@@ -5,6 +5,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from providers import instagram
 from .access import current_user
+from .channel_access import allowed, require_channel
 from .db import tenant_session
 from .identity import observe
 from .models import connections, instagram_sessions as sessions
@@ -29,7 +30,7 @@ def routes(require_app):
     def status(app_id: UUID, tenant=Depends(require_app)):
         with tenant_session(tenant) as conn:
             row = lookup(conn, app_id)
-            return {"enabled": instagram.enabled(app_id), "id": row.id if row else None,
+            return {"enabled": instagram.configured() and allowed(conn, tenant, "instagram.instagrapi"), "id": row.id if row else None,
                     "username": row.config_json.get("username") if row else None,
                     "status": row.status if row else "DISCONNECTED",
                     "last_sync": conn.scalar(select(sessions.c.last_sync_at).where(
@@ -37,7 +38,9 @@ def routes(require_app):
 
     @router.post("/connect")
     def connect(app_id: UUID, data: Login, tenant=Depends(require_app), user=Depends(current_user)):
-        if not instagram.enabled(app_id):
+        with tenant_session(tenant) as conn:
+            require_channel(conn, tenant, "instagram.instagrapi")
+        if not instagram.configured():
             raise HTTPException(403, "Instagram pilot disabled")
         username = data.username.strip().lstrip("@")
         try:
@@ -47,6 +50,7 @@ def routes(require_app):
             raise HTTPException(409, "Check your login and two-factor code. Complete any verification in Instagram before retrying.") from None
         try:
             with tenant_session(tenant) as conn:
+                require_channel(conn, tenant, "instagram.instagrapi")
                 row = lookup(conn, app_id)
                 if row and row.provider_account_id != account:
                     raise HTTPException(409, "Reconnect the original Instagram account.")

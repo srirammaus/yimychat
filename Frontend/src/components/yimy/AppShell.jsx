@@ -162,6 +162,10 @@ function SidebarBody({ onNavigate, collapsed = false, onToggleCollapse }) {
         </ul>
         {!collapsed && <p className="yc-label px-2.5 pb-1.5 pt-5">Setup</p>}
         <ul className="space-y-0.5">
+          {!demo && user?.is_platform_admin && <li>
+            <NavItem item={{ label: "Channel Management", to: "/platform/channels", icon: Settings }}
+              unread={0} onNavigate={onNavigate} collapsed={collapsed} />
+          </li>}
           {setupNav.filter(item => demo || item.to === "/channels").map((item) => (
             <li key={item.to}>
               <NavItem item={item} unread={0} onNavigate={onNavigate} collapsed={collapsed} />

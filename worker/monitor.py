@@ -11,7 +11,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
 from core.db import engine
 from .heartbeat import MAIN, INSTAGRAM
-from core.models import events, heartbeat, memberships, users, workspaces
+from core.models import channel_defaults, events, heartbeat, memberships, users, workspaces
 
 log = logging.getLogger("monitor")
 
@@ -49,10 +49,16 @@ def dispatch():
 
 def check():
     expected = {MAIN: "Main worker"}
-    if os.getenv("INSTAGRAPI_APP_IDS", "").strip():
-        expected[INSTAGRAM] = "Instagram worker"
+
     try:
         with engine.connect() as conn:
+            from core.channel_access import policies
+            policy = policies(workspaces.c.id).where(
+                channel_defaults.c.key == "instagram.instagrapi"
+            ).correlate(workspaces).lateral()
+            if os.getenv("INSTAGRAM_SESSION_KEY") and conn.scalar(select(workspaces.c.id)
+                    .join_from(workspaces, policy, policy.c.enabled).where(workspaces.c.status == "active").limit(1)):
+                expected[INSTAGRAM] = "Instagram worker"
             active = set(conn.scalars(select(heartbeat.c.id).where(
                 heartbeat.c.last_seen > func.now() - timedelta(minutes=3))))
         return {name for key, name in expected.items() if key not in active}

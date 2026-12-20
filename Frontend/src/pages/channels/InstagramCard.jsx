@@ -60,7 +60,7 @@ export function InstagramCard() {
         <div><h2 className="font-semibold">Instagram {info?.username && "@" + info.username}</h2>
           <p className="text-sm text-muted-foreground">Instagrapi · Unofficial pilot</p></div>
       </div>
-      <span className="rounded-full bg-secondary px-3 py-1 text-sm">{!info ? "Unavailable" : !info.enabled ? "Pilot disabled" : active ? "Connected" : info.status}</span>
+      <span className="rounded-full bg-secondary px-3 py-1 text-sm">{!info ? "Unavailable" : !info.enabled ? "Configuration required" : active ? "Connected" : info.status}</span>
     </header>
     {info?.enabled && <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
       Test accounts only. Instagram may restrict the account or require verification. YimyChat sends your login to Instagram and stores an encrypted session.

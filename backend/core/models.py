@@ -44,3 +44,9 @@ instagram_sessions = Table("instagram_sessions", schema,
     Column("connection_id", Uuid, primary_key=True), Column("workspace_id", Uuid),
     Column("application_id", Uuid), Column("ciphertext", LargeBinary),
     Column("connected_at", DateTime(timezone=True)), Column("last_sync_at", DateTime(timezone=True)))
+
+from sqlalchemy import Boolean
+channel_defaults = Table("channel_defaults", schema, Column("key", Text, primary_key=True),
+                         Column("enabled", Boolean, nullable=False))
+channel_overrides = Table("channel_overrides", schema, Column("workspace_id", Uuid, primary_key=True),
+                          Column("key", Text, primary_key=True), Column("enabled", Boolean, nullable=False))

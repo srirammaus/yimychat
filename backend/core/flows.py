@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import select
 
 from providers.registry import capabilities
+from .channel_access import require_channel
 from .access import current_user
 from .db import tenant_session
 from .models import connections, flows, flow_versions
@@ -120,6 +121,7 @@ def routes(require_app):
                     connections.c.application_id == app_id)).first()
             if not channel or not capabilities(channel)["steps"]:
                 raise HTTPException(404, "Connection unavailable")
+            require_channel(conn, tenant, f"{channel.channel}.{channel.provider}")
             return conn.execute(flows.insert().values(workspace_id=tenant, application_id=app_id,
                 name=data.name.strip(), connection_id=data.connection_id, draft_graph={"nodes": data.nodes})
                 .returning(flows)).mappings().one()
@@ -147,6 +149,7 @@ def routes(require_app):
             flow = locked(conn, app_id, fid, data.revision)
             channel = conn.execute(select(connections).where(connections.c.id == flow.connection_id,
                 connections.c.application_id == app_id)).one()
+            require_channel(conn, tenant, f"{channel.channel}.{channel.provider}")
             validate_publish(flow.draft_graph["nodes"], channel)
             latest = conn.execute(select(flow_versions).where(flow_versions.c.flow_id == fid)
                 .order_by(flow_versions.c.version_no.desc()).limit(1)).first()

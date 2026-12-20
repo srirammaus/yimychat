@@ -7,7 +7,7 @@ from worker.heartbeat import MAIN, INSTAGRAM, beat, engine, heartbeat
 
 
 class MonitorTest(unittest.TestCase):
-    @patch.dict("os.environ", INSTAGRAPI_APP_IDS="pilot", SMTP_HOST="test", KT_ALERT_EMAIL="kt@example.org")
+    @patch.dict("os.environ", INSTAGRAM_SESSION_KEY="pilot", SMTP_HOST="test", KT_ALERT_EMAIL="kt@example.org")
     @patch("worker.monitor.email")
     def test_independent_heartbeats(self, email):
         beat(MAIN)
@@ -20,7 +20,7 @@ class MonitorTest(unittest.TestCase):
         self.assertEqual(state, {"Instagram worker"})
         monitor.notify(state)
         email.assert_called_once_with("kt@example.org", "Instagram worker heartbeat missing")
-        with patch.dict("os.environ", INSTAGRAPI_APP_IDS=""):
+        with patch.dict("os.environ", INSTAGRAM_SESSION_KEY=""):
             self.assertEqual(monitor.check(), set())
         beat(INSTAGRAM)
         self.assertEqual(monitor.notify(state), set())

@@ -7,9 +7,8 @@ from ..base import Profile
 PROFILE = Profile("instagram", "WORKING", {"text": "native", "choices": "fallback"})
 
 
-def enabled(app_id):
-    return bool(os.getenv("INSTAGRAM_SESSION_KEY")) and str(app_id) in {
-        item.strip() for item in os.getenv("INSTAGRAPI_APP_IDS", "").split(",")}
+def configured():
+    return bool(os.getenv("INSTAGRAM_SESSION_KEY"))
 
 
 def ready(row):
@@ -52,7 +51,7 @@ def restore(row, token):
 
 def prepare(conn, row):
     from core.models import instagram_sessions as sessions
-    if not enabled(row.application_id):
+    if not configured():
         return None, "DISABLED", None
     token = conn.scalar(select(sessions.c.ciphertext).where(sessions.c.connection_id == row.id))
     try:

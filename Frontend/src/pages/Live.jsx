@@ -56,12 +56,28 @@ const channels = [
 export function WhatsApp() {
   const { user } = useAuth();
   const { application, connections } = useYimy();
+  const [policy, setPolicy] = useState(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    const refresh = () => request("/apps/" + application.id + "/channel-access", { signal: controller.signal })
+      .then(access => setPolicy({ id: application.id, access }))
+      .catch(() => { if (!controller.signal.aborted) setPolicy({ id: application.id, failed: true }); });
+    refresh();
+    const timer = setInterval(refresh, 15000);
+    return () => { controller.abort(); clearInterval(timer); };
+  }, [application.id]);
+  const access = policy?.id === application.id && policy.access;
   return <div className="mx-auto max-w-5xl space-y-6">
     <header>
       <h1 className="text-2xl font-semibold">Channels &amp; Connections</h1>
       <p className="mt-1 text-sm text-muted-foreground">Manage messaging accounts for {application.name}.</p>
     </header>
-    {channels.filter(item => item.Card).map(({ channel, provider, Card }) => {
+    {!access && <p role="status">{policy?.failed ? "Unable to load channel access. Retrying…" : "Loading channels…"}</p>}
+    {access && channels.filter(item => item.Card).map(({ channel, provider, Card }) => {
+      if (!access[channel + "." + provider]) return <section key={provider} className="rounded-xl border bg-card p-5">
+        <h2 className="font-semibold">{channel === "whatsapp" ? "WhatsApp · WAHA" : "Instagram · Instagrapi"}</h2>
+        <p className="text-sm text-muted-foreground">Disabled by your platform administrator</p>
+      </section>;
       const matches = connections.filter(c => c.channel === channel && c.provider === provider);
       return (matches.length ? matches : [null]).map(connection =>
         <Card key={[application.id, channel, provider, connection?.id].join("/")} connection={connection} />);

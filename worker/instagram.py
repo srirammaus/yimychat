@@ -8,6 +8,7 @@ from .heartbeat import beat, INSTAGRAM
 from core.models import connections, instagram_sessions as sessions, workspaces
 from core.identity import observe
 from core.inbound import enqueue
+from core.channel_access import permitted_connection
 from providers import instagram
 from .worker import process_one
 
@@ -15,7 +16,7 @@ from .worker import process_one
 def sync(tenant, cid):
     with tenant_session(tenant) as conn:
         row = conn.execute(select(connections).where(connections.c.id == cid,
-            connections.c.provider == "instagrapi", connections.c.status == "WORKING")
+            permitted_connection(), connections.c.provider == "instagrapi", connections.c.status == "WORKING")
             .with_for_update(skip_locked=True)).first()
         if not row:
             return
@@ -50,7 +51,7 @@ def poll():
     with engine.connect() as conn:
         rows = conn.execute(select(connections.c.workspace_id, connections.c.id)
             .join(workspaces, connections.c.workspace_id == workspaces.c.id)
-            .where(workspaces.c.status == "active", connections.c.provider == "instagrapi",
+            .where(workspaces.c.status == "active", permitted_connection(), connections.c.provider == "instagrapi",
                    connections.c.status == "WORKING")).all()
     for tenant, cid in rows:
         try:

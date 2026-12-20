@@ -3,6 +3,7 @@ import logging
 import os
 from .heartbeat import beat, MAIN
 from core.identity import observe, record
+from core.channel_access import permitted_connection, allowed
 
 import time
 from datetime import timedelta
@@ -37,7 +38,7 @@ def claim(transport="waha"):
         job = conn.execute(select(jobs).join(workspaces, workspaces.c.id == jobs.c.workspace_id)
             .join(conversations, conversations.c.id == jobs.c.conversation_id)
             .join(connections, connections.c.id == conversations.c.connection_id)
-            .where(connections.c.provider == transport, connections.c.status == "WORKING", connections.c.identity_status == "verified",
+            .where(permitted_connection(), connections.c.provider == transport, connections.c.status == "WORKING", connections.c.identity_status == "verified",
                    workspaces.c.status == "active", workspaces.c.storage_route == "shared",
                    jobs.c.kind.in_(["inbound", "timer", "send"]), ~blocked,
                    or_(and_(jobs.c.status == "pending", jobs.c.due_at <= now),
@@ -111,7 +112,7 @@ def deliver(job):
             channel = current_connection(conn, job)
             if not owns(conn, job):
                 return
-            if channel.status == "WORKING":
+            if channel.status == "WORKING" and allowed(conn, job.workspace_id, f"{channel.channel}.{channel.provider}"):
                 try:
                     if hasattr(provider, "prepare"):
                         client, state, account = provider.prepare(conn, channel)
@@ -121,7 +122,7 @@ def deliver(job):
                         channel = observe(conn, channel, *provider.identity(channel))
                 except Exception:
                     channel = observe(conn, channel, "UNAVAILABLE")
-            if channel.status != "WORKING":
+            if channel.status != "WORKING" or not allowed(conn, job.workspace_id, f"{channel.channel}.{channel.provider}"):
                 conn.execute(delivery_attempts.delete().where(delivery_attempts.c.id == attempt))
                 finish(conn, job, "pending", "identity_check", 15)
                 return
@@ -155,7 +156,7 @@ def process_one(transport="waha"):
             with tenant_session(job.workspace_id) as conn:
                 channel = current_connection(conn, job)
                 if owns(conn, job):
-                    if channel.status != "WORKING":
+                    if channel.status != "WORKING" or not allowed(conn, job.workspace_id, f"{channel.channel}.{channel.provider}"):
                         conn.execute(jobs.update().where(jobs.c.id == job.id).values(
                             status="pending", lease_token=None, lease_until=None))
                         return True
@@ -176,7 +177,7 @@ def process_one(transport="waha"):
 def health():
     with engine.connect() as conn:
         rows = conn.execute(select(connections).join(workspaces, workspaces.c.id == connections.c.workspace_id)
-            .where(workspaces.c.status == "active", connections.c.provider == "waha")).all()
+            .where(workspaces.c.status == "active", permitted_connection(), connections.c.provider == "waha")).all()
     for item in rows:
         with tenant_session(item.workspace_id) as conn:
             row = conn.execute(select(connections).where(connections.c.id == item.id)
