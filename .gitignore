@@ -1,6 +1,7 @@
 __pycache__/
 .venv/
 node_modules/
+dist/
 
 # Exclude frontend prototype
 /frontend -prototype/
