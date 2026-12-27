@@ -1,6 +1,7 @@
 // Journey simulator used by the builder preview and the test lab.
 // It walks the same nodes the canvas shows and produces chat messages plus a
 // plain-language trace. Every external result is simulated and labelled.
+import { localChoice } from "./choiceRecognition.js";
 
 const uid = () => `sm_${Math.random().toString(36).slice(2, 9)}`;
 const clone = (value) => JSON.parse(JSON.stringify(value));
@@ -184,6 +185,7 @@ function handleNode(node, sim, automation, byId, ctx) {
       const options = (cfg.options || []).map((opt, index) => ({
         id: opt.id,
         label: renderTemplate(opt.label, sim.variables, ctx),
+        aliases: opt.aliases,
         to: opt.to,
         number: index + 1,
       }));
@@ -393,6 +395,40 @@ export function chooseOption(current, automation, optionId) {
   return advance(sim, automation);
 }
 
+function invalidReply(sim, automation, node) {
+  const cfg = node.config;
+  const waiting = sim.awaiting;
+  waiting.invalidReplies = (waiting.invalidReplies || 0) + 1;
+  const branch = cfg.invalidReplyMode === "branch" ? "invalid" :
+    cfg.maxInvalidReplies != null && waiting.invalidReplies >= cfg.maxInvalidReplies ? "retry_limit" : null;
+  if (branch) {
+    sim.awaiting = null;
+    sim.nodeId = branchTo(node, branch);
+    trace(sim, node.title, branch === "invalid" ? "Invalid reply branch." : "Retry limit reached.", "amber");
+    return sim.nodeId ? advance(sim, automation) : { ...sim, ended:true };
+  }
+  const menu = waiting.type === "choice";
+  // Retain the demo's original retry bubbles for existing simulations.
+  if (!cfg.invalidReplyMode && cfg.maxInvalidReplies == null && !(menu && cfg.retryMessage)) {
+    if (menu) {
+      push(sim, { from:"automation", node:"Choice retry", options:waiting.options, numbered:true,
+        text:"That option isn't available any more. Tap one of the current choices, or reply with its number." });
+    } else {
+      push(sim, { from:"automation", node:"Validation retry", text:renderTemplate(cfg.retryMessage, sim.variables, sim.context) });
+    }
+    trace(sim, node.title, "Invalid reply. The question stays open.", "amber");
+    return sim;
+  }
+  const message = cfg.retryMessage || (menu ? "" : "Please try again.");
+  if (message.trim()) push(sim, { from:"automation", node:node.title, text:message });
+  if (cfg.invalidReplyMode !== "message") {
+    push(sim, { from:"automation", node:node.title, text:renderTemplate(cfg.question, sim.variables, sim.context),
+      ...(menu ? { options:waiting.options, numbered:true } : {}) });
+  }
+  trace(sim, node.title, "Invalid reply. Waiting again for " + (cfg.timeoutMinutes ?? 30) + " min.", "amber");
+  return sim;
+}
+
 export function submitInput(current, automation, text) {
   const sim = clone(current);
   if (sim.ended || !sim.awaiting) return sim;
@@ -400,25 +436,14 @@ export function submitInput(current, automation, text) {
 
   if (sim.awaiting.type === "choice") {
     const awaited = sim.awaiting;
-    const needle = (text || "").trim().toLowerCase();
-    const option =
-      awaited.options.find((o) => o.id === text) ||
-      awaited.options.find((o) => String(o.number) === needle) ||
-      awaited.options.find((o) => o.label.toLowerCase() === needle) ||
-      (needle ? awaited.options.find((o) => o.label.toLowerCase().includes(needle)) : null);
+    const node = byId.get(awaited.nodeId);
+    const { option, tryAI } = localChoice(node?.config || {}, awaited.options, text || "");
     if (!option) {
       push(sim, { from: "customer", text });
-      push(sim, {
-        from: "automation",
-        node: "Choice retry",
-        text: "That option isn't available any more. Tap one of the current choices, or reply with its number.",
-        options: awaited.options,
-        numbered: true,
-      });
-      trace(sim, "Choice not recognised", "The reply didn't match a live option ID, so the current options were re-sent with a helpful retry.", "amber");
-      return sim;
+      if (tryAI) trace(sim, "Choice", "Preview skips AI and shows the invalid reply path.", "amber");
+      return node ? invalidReply(sim, automation, node) : sim;
     }
-    push(sim, { from: "customer", text: option.label });
+    push(sim, { from: "customer", text });
     if (awaited.saveTo) setVar(sim, awaited.saveTo, option.id);
     trace(sim, "Choice", `Replied “${option.label}” → option ID ${option.id}.`, "sky");
     sim.awaiting = null;
@@ -431,11 +456,7 @@ export function submitInput(current, automation, text) {
   const config = node.config;
   push(sim, { from: "customer", text });
   const valid = validateAnswer(config, text);
-  if (!valid) {
-    push(sim, { from: "automation", node: "Validation retry", text: renderTemplate(config.retryMessage, sim.variables, sim.context) });
-    trace(sim, "Answer rejected", `“${text}” didn't pass the ${config.validation?.rule || config.answerType} rule, so the retry message was sent and the question stays open.`, "amber");
-    return sim;
-  }
+  if (!valid) return invalidReply(sim, automation, node);
   setVar(sim, config.saveTo, (text || "").trim());
   trace(sim, "Answer saved", `Saved “${(text || "").trim()}” to ${config.saveTo}.`, "green");
   sim.awaiting = null;
@@ -454,7 +475,7 @@ export function simulateTimeout(current, automation) {
     return sim;
   }
   const node = (automation.nodes || []).find((n) => n.id === sim.awaiting.nodeId);
-  push(sim, { from: "system", text: "Customer did not reply (simulated timeout).", muted: true, timeout: true });
+  push(sim, { from: "system", text: "No reply after " + (node?.config.timeoutMinutes ?? 30) + " min (simulated timeout).", muted: true, timeout: true });
   sim.awaiting = null;
   const next = node ? branchTo(node, "timeout") : null;
   if (!next) {
@@ -464,4 +485,16 @@ export function simulateTimeout(current, automation) {
   trace(sim, "No reply", "The wait timed out, so the flow follows its no-reply branch.", "amber");
   sim.nodeId = next;
   return advance(sim, automation);
+}
+// Pure preview. Never resolve credentials or dispatch requests from the editor.
+export function previewOperations(nodes, outcome) {
+  return nodes.flatMap(n => {
+    if (n.type === "fork") return [n.branches.length + " lookups start together"];
+    if (n.type === "background") return ["Queue " + n.title + " and continue"];
+    if (n.type === "action" && n.config.forkId) return [n.title + " returns " + n.config.saveTo];
+    if (n.type !== "action" && n.type !== "join") return [];
+    const to = n.branches.find(b => b.key === outcome)?.to;
+    return [n.title + " / " + outcome.replaceAll("_", " ") + " -> " +
+      (nodes.find(step => step.id === to)?.title || "Choose a destination")];
+  });
 }

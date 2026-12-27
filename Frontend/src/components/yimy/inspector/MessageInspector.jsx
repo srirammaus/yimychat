@@ -32,7 +32,7 @@ export default function MessageInspector({ node, setConfig, setBranchTarget, ctx
 
   const outputTokens = [
     ...new Set(
-      (ctx.actions || []).flatMap((a) => (a.outputs || []).map((o) => `{{${o.key}}}`))
+      (ctx.actions || []).flatMap((a) => Object.keys(a.outputs || {}).map((key) => `{{${a.key}.${key}}}`))
     ),
   ].slice(0, 6);
 
@@ -91,6 +91,8 @@ export default function MessageInspector({ node, setConfig, setBranchTarget, ctx
                   />
                 )}
                 <Textarea
+                  data-step-editor=""
+                  aria-label={`Message text ${index + 1}`}
                   value={block.text || ""}
                   onChange={(e) => updateBlock(block.id, { text: e.target.value })}
                   rows={block.kind === "text" ? 3 : 2}

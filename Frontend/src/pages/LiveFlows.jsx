@@ -1,3 +1,5 @@
+import { previewOperations } from "../lib/yimy/engine";
+import { replySummary, DEFAULT_REPLY_MINUTES } from "../lib/yimy/replyHandling";
 import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { createNode } from "../lib/yimy/nodeCatalog";
@@ -40,7 +42,10 @@ export default function LiveFlows() {
   }
 
   return <section className="mx-auto max-w-5xl space-y-6">
-    <h1 className="text-2xl font-semibold">Automations</h1>
+    <header className="flex flex-wrap items-center justify-between gap-3">
+      <h1 className="text-2xl font-semibold">Automations</h1>
+      <Link className="text-sm font-medium text-primary hover:underline" to="/actions">Business Actions &rarr;</Link>
+    </header>
     {channels.length ? <form onSubmit={create} className="flex flex-wrap gap-3">
       <input className="flex-1 rounded-lg border p-3" placeholder="Automation name" name="name" required maxLength={120} />
       <select name="connection" aria-label="Connection" className="rounded-lg border px-3">
@@ -53,20 +58,43 @@ export default function LiveFlows() {
       className="flex justify-between rounded-xl border bg-card p-5 hover:border-primary">
       <strong>{flow.name}</strong><span>{flow.nodes.length} steps · {flow.published_version_id ? "Published version available" : "Draft"}</span>
     </Link>
-      {!channels.some(c => c.id === flow.connection_id) && channels.filter(c => c.connected).map(c =>
+      {channels.filter(c => c.connected && c.id !== flow.connection_id &&
+        (!channels.some(x => x.id === flow.connection_id) ||
+          (c.provider === "meta" && c.channel === "instagram" &&
+            connections.some(x => x.id === flow.connection_id && x.provider === "instagrapi")))).map(c =>
         <button key={c.id} className="mr-4 text-sm text-primary" disabled={busy} onClick={() => copy(flow, c)}>Copy draft to {c.label}</button>)}
     </div>)}
   </section>;
 }
 
 export function DraftPreview({ nodes }) {
+  const [outcome, setOutcome] = useState("success");
+  const trace = previewOperations(nodes, outcome);
   return <div className="h-full space-y-3 overflow-y-auto rounded-lg bg-secondary p-4">
     <h3 className="font-semibold">Draft messages</h3>
+    {trace.length > 0 && <section className="rounded-xl border bg-card p-3 text-xs">
+      <label>Simulated action outcomes
+        <select className="my-2 block w-full rounded border bg-card p-2" value={outcome} onChange={e => setOutcome(e.target.value)}>
+          {["success","business_error","technical_error","timeout"].map(v =>
+            <option key={v} value={v}>{v.replaceAll("_", " ")}</option>)}
+        </select>
+      </label>
+      <p className="text-muted-foreground">Preview only. No services are called.</p>
+      {trace.map((line,i) => <p key={i} className="mt-2">{line}</p>)}
+    </section>}
     {nodes.filter(n => ["message", "choices", "ask"].includes(n.type)).map(({ id, config }) =>
       <div key={id} className="whitespace-pre-wrap rounded-xl bg-card p-3">
         {config.question}
         {config.blocks?.map(b => <p key={b.id}>{b.text}</p>)}
         {config.options?.map((o, index) => <p key={o.id}>{index + 1}. {o.label}</p>)}
+        {config.question && <div className="mt-2 border-t pt-2 text-xs text-muted-foreground">
+          {config.options && <p>Accepts numbers{config.matchLabels !== false && ", labels"}
+            {config.matchAliases !== false && config.options.some(o => o.aliases?.some(a => a.trim())) && ", aliases"}
+            {config.aiIntent && ". AI checks unmatched text in live chats."}</p>}
+          <p>{replySummary(config)}</p>
+          {config.invalidReplyMode !== "branch" && config.retryMessage && <p>Retry · {config.retryMessage}</p>}
+          <p>No reply in {config.timeoutMinutes ?? DEFAULT_REPLY_MINUTES} min</p>
+        </div>}
       </div>)}
   </div>;
 }

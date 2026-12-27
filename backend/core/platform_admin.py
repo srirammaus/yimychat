@@ -86,7 +86,7 @@ def update_user_status(user_id: UUID, data: TenantStatus, actor=Depends(kt)):
 
 @router.delete("/tenants/{tenant}", status_code=204)
 def delete_tenant(tenant: UUID, actor=Depends(kt)):
-    from .models import (action_calls, applications, business_actions, connections, conversations,
+    from .models import (action_groups, action_calls, applications, business_actions, connections, conversations,
         delivery_attempts, flows, flow_versions, jobs, memberships, messages, runs)
 
     with engine.begin() as conn:
@@ -99,7 +99,7 @@ def delete_tenant(tenant: UUID, actor=Depends(kt)):
         if conn.scalar(select(connections.c.id).where(connections.c.workspace_id == tenant).limit(1)):
             raise HTTPException(409, "Disconnect and remove provider connections before deletion")
         conn.execute(flows.update().where(flows.c.workspace_id == tenant).values(published_version_id=None))
-        for table in (jobs, delivery_attempts, messages, action_calls, runs, conversations,
+        for table in (jobs, delivery_attempts, messages, action_calls, action_groups, runs, conversations,
                       flow_versions, flows, business_actions, applications, memberships):
             conn.execute(table.delete().where(table.c.workspace_id == tenant))
         conn.execute(workspaces.delete().where(workspaces.c.id == tenant))

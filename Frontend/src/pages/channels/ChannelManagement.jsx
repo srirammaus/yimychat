@@ -44,6 +44,7 @@ export default function ChannelManagement() {
       <h1 className="my-2 text-2xl font-semibold">Channel Management</h1>
       <p className="text-sm text-muted-foreground">Workspace overrides take priority over global defaults. Disabling access pauses automation processing and keeps existing sessions and workflows.</p>
     </header>
+    <InstagramSetup />
     {data && <>
       <label className="block text-sm font-medium">Manage access for
         <select className="mt-2 block w-full max-w-md rounded-lg border bg-card p-3" value={workspace} disabled={busy}
@@ -62,7 +63,7 @@ export default function ChannelManagement() {
               <h2 className="font-semibold">{title}</h2>
               <p className="text-sm text-muted-foreground">{workspace ? "Global default · " + label(data.defaults[key]) :
                 data.overrides.filter(o => o.key === key).length + " workspace overrides"}
-                {key.endsWith(".meta") && " · Planned integration"}
+                {key.endsWith(".meta") && key !== "instagram.meta" && " · Planned integration"}
                 {key === "instagram.instagrapi" && " · Unofficial pilot"}</p>
             </div>
             <span className={"rounded-full px-3 py-1 text-xs font-medium " + (effective ? "bg-emerald-50 text-emerald-800" : "bg-secondary")}>{label(effective)}</span>
@@ -78,5 +79,26 @@ export default function ChannelManagement() {
       <p className="text-sm text-muted-foreground">Changes save immediately. Planned integrations remain unavailable until their connectors are installed.</p>
     </>}
     <p role="status">{busy ? "Saving…" : notice}</p>
+  </section>;
+}
+
+function InstagramSetup() {
+  const [setup, setSetup] = useState(null);
+  useEffect(() => {
+    request("/platform/instagram-meta").then(setSetup).catch(()=>setSetup({error:true}));
+  }, []);
+  if (!setup) return null;
+  if (setup.error) return <p role="alert">Unable to load Instagram setup.</p>;
+  return <section className="space-y-3 rounded-2xl border bg-card p-5 text-sm">
+    <h2 className="font-semibold">Instagram &middot; Meta Unified Login</h2>
+    <p>{setup.configured ? "Server configuration present" : "Server setup required"}</p>
+    {setup.missing.length > 0 && <p className="break-words text-muted-foreground">
+      Missing settings &middot; {setup.missing.map(k=>"META_IG_"+k).join(", ")}</p>}
+    {[["Redirect URL",setup.redirect],["Webhook callback URL",setup.webhook]].map(([label,value])=>
+      <label key={label} className="block">{label}
+        <input className="mt-1 w-full rounded-lg border bg-background p-2 font-mono text-xs" readOnly
+          onFocus={e=>e.target.select()} value={value.startsWith("/") ? "https://YOUR-PUBLIC-HOST"+value : value}/>
+      </label>)}
+    <p className="text-muted-foreground">Use the server's META_IG_VERIFY_TOKEN in Meta and subscribe to messages. Enable access below for your test workspace.</p>
   </section>;
 }

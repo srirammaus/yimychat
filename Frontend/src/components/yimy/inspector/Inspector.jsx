@@ -10,6 +10,7 @@ import MessageInspector from "./MessageInspector";
 import ChoiceInspector from "./ChoiceInspector";
 import AskInspector from "./AskInspector";
 import LogicInspector from "./LogicInspector";
+import ParallelInspector from "./ParallelInspector";
 import ActionInspector from "./ActionInspector";
 import AiInspector from "./AiInspector";
 import HandoffInspector from "./HandoffInspector";
@@ -30,7 +31,7 @@ const EDITORS = {
 };
 
 export default function Inspector({ node, nodes, automationId, onUpdate, onDelete, onDuplicate }) {
-  const { application, connections, actions, knowledge, teams, automations } = useYimy();
+  const { aiIntentAvailable, application, connections, actions, knowledge, teams, automations } = useYimy();
   const [confirmDelete, setConfirmDelete] = useState(false);
   if (!node) return null;
 
@@ -42,8 +43,10 @@ export default function Inspector({ node, nodes, automationId, onUpdate, onDelet
     label: connection?.label, live: true, choices: connection?.choices,
     supported: Object.fromEntries(Object.entries(connection?.content || {}).map(([key, mode]) => [key, mode === "native"])),
   };
-  const Editor = EDITORS[node.type] || MiscInspector;
+  const Editor = !demo && ["background","fork","action","join"].includes(node.type)
+    ? ParallelInspector : EDITORS[node.type] || MiscInspector;
   const ctx = {
+    aiIntentAvailable,
     nodes,
     connections,
     actions,
@@ -108,7 +111,7 @@ export default function Inspector({ node, nodes, automationId, onUpdate, onDelet
         />
         {confirmDelete && (
           <div className="mt-2 flex items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50 px-2 py-1.5">
-            <p className="text-[10.5px] font-medium text-rose-900">Delete this step? Undo is available.</p>
+            <p className="text-[10.5px] font-medium text-rose-900">{node.config.forkId || node.type === "fork" ? "Delete the entire parallel group?" : "Delete this step?"} Undo is available.</p>
             <div className="flex gap-1">
               <button type="button" onClick={() => setConfirmDelete(false)} className="rounded px-1.5 py-0.5 text-[10px] font-semibold text-rose-900 hover:bg-rose-100">
                 Cancel

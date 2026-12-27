@@ -10,11 +10,11 @@ from datetime import timedelta
 from uuid import uuid4
 
 
-from sqlalchemy import and_, func, or_, select, tuple_
+from sqlalchemy import text, and_, func, or_, select, tuple_
 
 from core.db import engine, tenant_session
 from core.models import connections, conversations, delivery_attempts, jobs, messages, workspaces
-from .engine.turns import turn
+from .engine.turns import turn, WAIT
 from providers.registry import PROVIDERS, capabilities
 
 RETRIES = (5, 30, 120)
@@ -31,16 +31,17 @@ def claim(transport="waha"):
         earlier.c.status.in_(["pending", "running", "review", "failed"]),
         or_(and_(jobs.c.kind == "send", earlier.c.kind == "send",
                  tuple_(earlier.c.created_at, earlier.c.id) < tuple_(jobs.c.created_at, jobs.c.id)),
-            and_(jobs.c.kind != "send", earlier.c.kind.in_(["inbound", "timer"]),
+            and_(jobs.c.kind != "send", earlier.c.kind.in_(["inbound", "timer", "action_resume"]),
                  tuple_(earlier.c.due_at, earlier.c.id) < tuple_(jobs.c.due_at, jobs.c.id)))
     ).exists()
     with engine.begin() as conn:
         job = conn.execute(select(jobs).join(workspaces, workspaces.c.id == jobs.c.workspace_id)
             .join(conversations, conversations.c.id == jobs.c.conversation_id)
             .join(connections, connections.c.id == conversations.c.connection_id)
-            .where(permitted_connection(), connections.c.provider == transport, connections.c.status == "WORKING", connections.c.identity_status == "verified",
+            .where(permitted_connection(), connections.c.provider == transport,
+                   connections.c.channel == "instagram" if transport=="meta" else True, connections.c.status == "WORKING", connections.c.identity_status == "verified",
                    workspaces.c.status == "active", workspaces.c.storage_route == "shared",
-                   jobs.c.kind.in_(["inbound", "timer", "send"]), ~blocked,
+                   jobs.c.kind.in_(["inbound", "timer", "action_resume", "send"]), ~blocked,
                    or_(and_(jobs.c.status == "pending", jobs.c.due_at <= now),
                        and_(jobs.c.status == "running", jobs.c.lease_until <= now)))
             .order_by(jobs.c.due_at, jobs.c.id).limit(1)
@@ -85,7 +86,10 @@ def deliver(job):
         provider = PROVIDERS.get(row.provider)
         if not attempt:
             ttl = int(os.getenv("REPLY_TTL_MINUTES", "1440"))
-            if job.created_at + timedelta(minutes=ttl) <= conn.scalar(select(func.now())):
+            window_closed = row.provider == "meta" and not conn.scalar(text("""
+                SELECT meta_last_inbound > clock_timestamp() - interval '24 hours' + interval '15 seconds'
+                FROM conversations WHERE id=:id"""), dict(id=job.conversation_id))
+            if window_closed or job.created_at + timedelta(minutes=ttl) <= conn.scalar(select(func.now())):
                 conn.execute(messages.update().where(messages.c.id == mid).values(delivery_state="expired"))
                 finish(conn, job, "expired", "too_old")
                 record(conn, channel, "REPLY_EXPIRED")
@@ -160,8 +164,8 @@ def process_one(transport="waha"):
                         conn.execute(jobs.update().where(jobs.c.id == job.id).values(
                             status="pending", lease_token=None, lease_until=None))
                         return True
-                    turn(conn, job)
-                    finish(conn, job)
+                    if turn(conn, job) is not WAIT:
+                        finish(conn, job)
     except Exception as exc:
         log.error("Job %s failed (%s)", job.id, type(exc).__name__)
         with engine.begin() as conn:
@@ -172,6 +176,28 @@ def process_one(transport="waha"):
                 else:
                     finish(conn, job, "failed", type(exc).__name__)
     return True
+
+
+def expire_meta_sessions():
+    """Clear abandoned logins and pause expired connections without polling Meta."""
+    with engine.begin() as conn:
+        conn.execute(text("DELETE FROM meta_ig_login WHERE expires_at<=now()"))
+        expired = conn.execute(text("""
+            SELECT c.workspace_id, c.id FROM connections c
+            JOIN workspaces w ON w.id=c.workspace_id
+            LEFT JOIN meta_ig_tokens t ON t.connection_id=c.id
+            WHERE c.channel='instagram' AND c.provider='meta' AND c.status='WORKING'
+              AND w.status='active' AND w.storage_route='shared'
+              AND (t.connection_id IS NULL OR t.expires_at<=now())
+        """)).all()
+    for item in expired:
+        with tenant_session(item.workspace_id) as conn:
+            row = conn.execute(select(connections).where(connections.c.id == item.id,
+                connections.c.status == "WORKING").with_for_update(skip_locked=True)).first()
+            # A reconnect may have installed a fresh token since the first query.
+            if row and not conn.scalar(text("""SELECT 1 FROM meta_ig_tokens WHERE connection_id=:id
+                    AND (expires_at IS NULL OR expires_at>now())"""), dict(id=item.id)):
+                observe(conn, row, "VERIFY")
 
 
 def health():
@@ -199,8 +225,13 @@ if __name__ == "__main__":
             if time.monotonic() >= next_check:
                 next_check = time.monotonic() + 60
                 beat(MAIN)
+                try:
+                    expire_meta_sessions()
+                except Exception as exc:
+                    log.error("Meta session cleanup failed (%s)", type(exc).__name__)
                 health()
-            if not process_one():
+            official = process_one("meta")
+            if not process_one() and not official:
                 time.sleep(1)
         except Exception as exc:
             log.error("Worker unavailable (%s)", type(exc).__name__)

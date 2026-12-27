@@ -1,11 +1,11 @@
 """Dedicated Instagram inbox and queue process, run with python -m worker.instagram."""
 import logging
 import time
-from datetime import timezone
+from datetime import timezone, timedelta
 from sqlalchemy import select, func
 from core.db import engine, tenant_session
 from .heartbeat import beat, INSTAGRAM
-from core.models import connections, instagram_sessions as sessions, workspaces
+from core.models import connections, instagram_sessions as sessions, workspaces, messages
 from core.identity import observe
 from core.inbound import enqueue
 from core.channel_access import permitted_connection
@@ -20,11 +20,19 @@ def sync(tenant, cid):
             .with_for_update(skip_locked=True)).first()
         if not row:
             return
+        # Check under the connection lock so overlapping workers share the same cooldown.
+        since, last = conn.execute(select(sessions.c.connected_at, sessions.c.last_sync_at)
+                                   .where(sessions.c.connection_id == cid)).one_or_none() or (None, None)
+        if last:
+            now = conn.scalar(select(func.clock_timestamp()))
+            recent = conn.scalar(select(messages.c.id).where(messages.c.connection_id == cid,
+                messages.c.created_at >= now - timedelta(minutes=10)).limit(1))
+            if now - last < timedelta(seconds=60 if recent else 180):
+                return
         client, state, account = instagram.prepare(conn, row)
         row = observe(conn, row, state, account)
         if row.status != "WORKING":
             return
-        since = conn.scalar(select(sessions.c.connected_at).where(sessions.c.connection_id == cid))
         try:
             threads = client.direct_threads(amount=20, thread_message_limit=20)
         except Exception:

@@ -9,6 +9,27 @@ def record(conn, row, status, actor=None):
         connection_id=row.id, status=status, actor_id=actor))
 
 
+def cancel_actions(conn, cid):
+    """Retire work for a replaced identity, including closed runs with queued background calls."""
+    from .models import action_groups as groups, action_calls as calls
+    from sqlalchemy import case
+    chats = select(conversations.c.id).where(conversations.c.connection_id == cid)
+    ids = select(runs.c.id).where(runs.c.conversation_id.in_(chats))
+    now = func.clock_timestamp()
+    pending = conn.scalars(groups.update().where(groups.c.run_id.in_(ids), groups.c.outcome.is_(None))
+        .values(outcome="cancelled", finished_at=now, resumed_at=now).returning(groups.c.id)).all()
+    uncertain = (calls.c.status == "running") & (calls.c.definition["readOnly"].astext == "false")
+    if pending:
+        conn.execute(calls.update().where(calls.c.group_id.in_(pending), calls.c.status.in_(["pending", "running"]))
+            .values(status=case((uncertain, "review"), else_="cancelled"), finished_at=now, lease_token=None))
+    conn.execute(groups.update().where(groups.c.run_id.in_(ids), groups.c.wait_node.is_not(None),
+        groups.c.resumed_at.is_(None)).values(resumed_at=now))
+    conn.execute(runs.update().where(runs.c.conversation_id.in_(chats), runs.c.status == "waiting_action")
+        .values(status="cancelled", ended_at=now))
+    conn.execute(jobs.update().where(jobs.c.conversation_id.in_(chats),jobs.c.kind == "action_resume",
+        jobs.c.status.in_(["running","pending"])).values(status="done",lease_token=None,lease_until=None))
+
+
 def observe(conn, row, status, account=None, actor=None, confirm=False):
     now = conn.scalar(select(func.clock_timestamp()))
     bound = row.provider_account_id
@@ -19,6 +40,7 @@ def observe(conn, row, status, account=None, actor=None, confirm=False):
             status = "UNVERIFIED"
         elif bound and account != bound:
             status, identity = "MISMATCH", "mismatch"
+            cancel_actions(conn, row.id)
         elif not bound and identity == "legacy" and not confirm:
             status = "VERIFY"
         else:

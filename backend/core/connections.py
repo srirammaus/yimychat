@@ -3,7 +3,8 @@ import secrets
 
 from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from datetime import timedelta
+from sqlalchemy import select, func
 from .inbound import enqueue
 from .channel_access import require_channel
 from .session_admin import lock, start
@@ -12,7 +13,7 @@ from providers import waha
 from providers.registry import capabilities
 from .db import tenant_session
 from .access import current_user
-from .identity import observe, record
+from .identity import observe, record, cancel_actions
 from .models import events
 from fastapi.responses import JSONResponse
 from .models import connections
@@ -60,11 +61,14 @@ def routes(require_app):
         return row
 
     @router.get("/apps/{app_id}/waha/{cid}")
-    def check(app_id: UUID, cid: UUID, tenant=Depends(require_app)):
+    def check(app_id: UUID, cid: UUID, cached: bool = False, tenant=Depends(require_app)):
         with tenant_session(tenant) as conn:
             row = lookup(conn, app_id, cid)
             qr = None
-            if row.status not in ("DISCONNECTED", "RELEASED"):
+            # Share recent healthy status across tabs. Pairing and identity checks stay live.
+            fresh = (cached and row.status == "WORKING" and row.checked_at and
+                     row.checked_at > conn.scalar(select(func.clock_timestamp())) - timedelta(seconds=30))
+            if not fresh and row.status not in ("DISCONNECTED", "RELEASED"):
                 with waha.route(tenant, row.endpoint_ref):
                     state, account = waha.inspect_session(row.session_name)
                     row = observe(conn, row, state, account)
@@ -132,6 +136,7 @@ def routes(require_app):
                 new_id = uuid4()
                 conn.execute(connections.update().where(connections.c.id == cid)
                     .values(status="ARCHIVED", endpoint_ref=f"archive:{cid}"))
+                cancel_actions(conn, row.id)
                 record(conn, row, "ARCHIVED", user["id"])
                 new = conn.execute(connections.insert().values(id=new_id, workspace_id=tenant,
                     application_id=app_id, channel=row.channel, provider=row.provider, endpoint_ref=row.endpoint_ref,

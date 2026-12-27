@@ -4,17 +4,43 @@
 .\backend\.venv\Scripts\python.exe -m worker.worker
 # Frontend terminal in Frontend
 npm run dev
-
 # Separate monitor terminal in YimyChat. Restart API and worker after migration.
 .\backend\.venv\Scripts\python.exe -m worker.monitor
-# For email alerts set SMTP_HOST, SMTP_PORT (587), SMTP_FROM, KT_ALERT_EMAIL
-# and SMTP_USER / SMTP_PASSWORD if needed in backend/.env. Requires STARTTLS.
-# REPLY_TTL_MINUTES defaults to 1440.
-# After 006_identity check Channels & Connections for each existing session.
-# Only confirm a known original number. Use new number archives the previous
+
+# Instagram pilot worker in YimyChat, separate from worker.worker
+.\backend\.venv\Scripts\python.exe -m worker.instagram
+
+# Start this additional worker in a separate terminal from the repository root.
+cd F:\YimyChat\yimychat
+.\backend\.venv\Scripts\python.exe -m worker.actions
+
+# Optional AI intent recognition. Enter provider keys under Superadmin > AI Management.
+# Restart the API, channel workers and monitor. In a separate terminal from the repo root run
+.\backend\.venv\Scripts\python.exe -m worker.intent
+
+# Official Instagram (Meta Unified Login) from the repository root.
+# See docs/instagram-unified-login.md before starting a tunnel.
+.\backend\.venv\Scripts\python.exe -m uvicorn core.meta_gateway:app --app-dir backend --host 127.0.0.1 --port 8011 --no-access-log
+# In a separate terminal, for local testing only
+cloudflared tunnel --url http://127.0.0.1:8011  for our hooks.yimy.ink  cloudflared.exe service install eyJhIjoiMWYwZjM5OTlhYmQ5MGMyMjNjM2QxZmI1YzNmNGU4N2IiLCJ0IjoiMGE1ZjkyYjgtZWY3Mi00ZDg3LTg0NDYtOTk3NWU4MzU4NmU2IiwicyI6IlpXWmlZalV4TW1NdFpUa3pNaTAwTlRobUxUazRNMkl0Tm1OaU9HRmpOR1V6TVRnNCJ9
+
+# Demo automation drafts for account 2 (admin@knowtifics.com). Run from backend.
+# Choose ONE command. Each verifies the original account and skips unavailable channels.
+cd F:\YimyChat\yimychat\backend
+.\.venv\Scripts\python.exe -m core.seed_automations --check
+.\.venv\Scripts\python.exe -m core.seed_automations
+.\.venv\Scripts\python.exe -m core.seed_automations --channel whatsapp
+.\.venv\Scripts\python.exe -m core.seed_automations --channel instagram
+# Drafts stay unpublished. Re-running preserves edits. Use --app-id UUID if needed.
+# After publishing on a test account: "gift demo" (Instagram) or "pickup demo" (WhatsApp).
+# 1 = prices, 2 = enquiry, 3 = exit. Try Pune for unavailable or Chennai to continue.
+# Enter a gift note or a date within the next 14 days (YYYY-MM-DD). 1 = recap, 2 = finish.
+
+
 # connection and requires copying and publishing selected flows again.
 If your virtual environment is inactive, activate it first:
 .\.venv\Scripts\Activate.ps1
 alembic upgrade head
-# Instagram pilot worker in YimyChat, separate from worker.worker
-.\backend\.venv\Scripts\python.exe -m worker.instagram
+
+
+

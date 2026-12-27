@@ -10,7 +10,8 @@ from email.message import EmailMessage
 from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
 from core.db import engine
-from .heartbeat import MAIN, INSTAGRAM
+from .heartbeat import MAIN, INSTAGRAM, ACTIONS, INTENT
+from core.models import action_calls, action_groups, business_actions
 from core.models import channel_defaults, events, heartbeat, memberships, users, workspaces
 
 log = logging.getLogger("monitor")
@@ -59,9 +60,20 @@ def check():
             if os.getenv("INSTAGRAM_SESSION_KEY") and conn.scalar(select(workspaces.c.id)
                     .join_from(workspaces, policy, policy.c.enabled).where(workspaces.c.status == "active").limit(1)):
                 expected[INSTAGRAM] = "Instagram worker"
+            if conn.scalar(select(business_actions.c.id).where(business_actions.c.enabled).limit(1)):
+                expected[ACTIONS] = "Action worker"
+            from sqlalchemy import text
+            if conn.scalar(text("SELECT 1 FROM ai_bindings WHERE feature='intent' AND version_id IS NOT NULL")):
+                expected[INTENT] = "Intent worker"
+            warnings = set()
+            if conn.scalar(select(action_groups.c.id).where(action_groups.c.outcome.is_(None),
+                    action_groups.c.deadline < func.now() - timedelta(seconds=30)).limit(1)):
+                warnings.add("Overdue business actions")
+            if conn.scalar(select(action_calls.c.id).where(action_calls.c.status == "review").limit(1)):
+                warnings.add("Business actions needing review")
             active = set(conn.scalars(select(heartbeat.c.id).where(
                 heartbeat.c.last_seen > func.now() - timedelta(minutes=3))))
-        return {name for key, name in expected.items() if key not in active}
+        return warnings | {name for key, name in expected.items() if key not in active}
     except SQLAlchemyError:
         return {"Database"}
 
@@ -73,7 +85,7 @@ def notify(previous):
         missing |= previous
     changes = []
     for name in sorted(missing - previous):
-        changes.append(name + (" unavailable" if name == "Database" else " heartbeat missing"))
+        changes.append(name + (" unavailable" if name == "Database" else " heartbeat missing" if name.endswith("worker") else ""))
     for name in sorted(previous - missing):
         changes.append(name + " recovered")
     if changes:

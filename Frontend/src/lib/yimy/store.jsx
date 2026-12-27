@@ -259,7 +259,16 @@ function LiveWorkspace({ user, children }) {
     db: { workspaces }, workspace, workspaceId: tenant, applications, application: data.application,
     selectApplication, selectWorkspace: next => selectApplication(
       workspaces.find(w => w.id === next)?.applications[0]?.id),
-    automations, connections, conversations: [], actions: [], teams: [], knowledge: [],
+    aiIntentAvailable: Boolean(data.ai_intent),
+    setIntentAvailability: available => setResult(old => old?.id === id && old.data && old.data.ai_intent !== available
+      ? { ...old, data: { ...old.data, ai_intent: available } } : old),
+    updateActions: async (operation, kind, key) => {
+      const suffix = key ? "?key=" + encodeURIComponent(key) : "";
+      const actions = await request("/apps/" + id + "/actions/" + operation + "/" + kind + suffix, { method: "POST" });
+      setResult(old => old?.id === id ? { ...old, data: { ...old.data, actions } } : old);
+      return actions;
+    },
+    automations, connections, conversations: [], actions: data.actions || [], teams: [], knowledge: [],
     createAutomation: payload => write("", payload).then(merge),
     saveAutomationDraft, publishAutomation,
     updateConnection: item => setResult(previous => {

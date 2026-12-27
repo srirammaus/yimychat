@@ -1,3 +1,4 @@
+import { ChannelInboxLink } from "./ChannelInbox";
 import { useEffect, useRef, useState } from "react";
 import { MessageCircle, Unplug } from "lucide-react";
 import { useYimy } from "../../lib/yimy/store";
@@ -28,9 +29,14 @@ export function WahaCard({ connection }) {
     if (!id || busy) return;
     const controller = new AbortController();
     let timer;
+    let retry = 5000;
     async function refresh() {
+      if (document.hidden) {
+        timer = setTimeout(refresh, 10000);
+        return;
+      }
       try {
-        const result = await request(base + id, { signal: controller.signal });
+        const result = await request(base + id + "?cached=true", { signal: controller.signal });
         if (controller.signal.aborted) return;
         if (result.status === "WORKING") recovered.current = false;
         if (["FAILED", "STOPPED"].includes(result.status) && !recovered.current) {
@@ -40,17 +46,19 @@ export function WahaCard({ connection }) {
           recovered.current = true;
           result.status = recovery.status;
         }
+        retry = 5000;
         setInfo(result);
-        setMessage(previous => previous === "Connection unavailable. Checking again in 5 seconds…" ||
+        setMessage(previous => previous === "Connection unavailable. Retrying automatically…" ||
           previous === "WAHA unavailable. Check the service and retry." ? "" : previous);
         updateConnection({ id, channel: "whatsapp", provider: "waha", status: result.status, capabilities_json: result.capabilities, steps: result.steps, connected: result.connected, content: result.content, choices: result.choices });
-        if (!controller.signal.aborted) timer = setTimeout(refresh, result.status === "STARTING" ? 2000 : result.qr ? 5000 : 10000);
+        if (!controller.signal.aborted) timer = setTimeout(refresh, result.status === "STARTING" ? 4000 : result.qr ? 10000 : 60000);
       } catch (error) {
         if (!controller.signal.aborted) {
           setInfo({ status: "UNAVAILABLE" });
           if (error.status >= 500 || !error.status) {
-            setMessage("Connection unavailable. Checking again in 5 seconds…");
-            timer = setTimeout(refresh, 5000);
+            setMessage("Connection unavailable. Retrying automatically…");
+            timer = setTimeout(refresh, retry);
+            retry = Math.min(retry * 2, 120000);
           } else {
             setMessage(error.message);
           }
@@ -122,6 +130,7 @@ export function WahaCard({ connection }) {
         {working ? "Connected" : offline ? "Disconnected" : info.status?.replaceAll("_", " ") || (id ? "Checking connection" : "Not connected")}
       </span>
     </header>
+    {id && <ChannelInboxLink cid={id} name="WhatsApp" />}
     {info.status === "STARTING" && <p>Preparing your QR code...</p>}
     {info.qr && <><p>In WhatsApp, open Linked devices, choose Link a device and scan this code.</p>
       <img className="mx-auto w-72" src={info.qr} alt="WhatsApp pairing QR code" /></>}

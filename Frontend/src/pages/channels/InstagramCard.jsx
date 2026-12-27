@@ -1,3 +1,4 @@
+import { ChannelInboxLink } from "./ChannelInbox";
 import { useEffect, useState } from "react";
 import { Instagram } from "lucide-react";
 import { useYimy } from "../../lib/yimy/store";
@@ -65,6 +66,7 @@ export function InstagramCard() {
     {info?.enabled && <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
       Test accounts only. Instagram may restrict the account or require verification. YimyChat sends your login to Instagram and stores an encrypted session.
     </p>}
+    {info?.id && <ChannelInboxLink cid={info.id} name="Instagram" />}
     {active && <p className="text-sm">Last inbox check · {info.last_sync ? new Date(info.last_sync).toLocaleString() : "Waiting for Instagram worker"}</p>}
     {info?.enabled && !active && <form className="space-y-4" onSubmit={submit}>
       {info.status === "VERIFY" && <p>Check Instagram for verification requests, then reconnect the same account.</p>}

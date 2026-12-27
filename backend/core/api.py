@@ -24,6 +24,9 @@ async def check_origin(request: Request, call_next):
     if request.method in {"POST", "PATCH", "DELETE", "PUT"} and request.headers.get("origin") not in (None, origin, frontend):
         return Response(status_code=403)
     response = await call_next(request)
+    if request.url.path in ("/webhooks/instagram", "/oauth/instagram/callback"):
+        # Avoid logging verification tokens and authorization codes in Uvicorn.
+        request.scope["query_string"] = b""
     response.headers["Cache-Control"] = "no-store"
     return response
 
@@ -80,8 +83,10 @@ def workspace(app_id: UUID, tenant=Depends(require_app)):
         application = conn.execute(select(applications).where(applications.c.id == app_id)).mappings().one()
         channels = conn.execute(select(connections.c.id, connections.c.channel, connections.c.provider,
             connections.c.status, connections.c.capabilities_json).where(connections.c.application_id == app_id, connections.c.status != "ARCHIVED")).mappings().all()
+        ai_intent = ai_available(conn)
+        actions = public_actions(conn, app_id)
         summaries = conn.execute(select(flows).where(flows.c.application_id == app_id)).mappings().all()
-    return {"tenant_id": tenant, "application": application, "connections": [visible(c, access) for c in channels], "flows": summaries}
+    return {"tenant_id": tenant, "application": application, "connections": [visible(c, access) for c in channels], "flows": summaries, "actions": actions, "ai_intent": ai_intent}
 
 
 @app.get("/apps/{app_id}/connections/{connection_id}/capabilities")
@@ -100,9 +105,19 @@ def connection(app_id: UUID, connection_id: UUID, tenant=Depends(require_app)):
 
 
 
+from .platform_ai import router as ai_router, available as ai_available
+app.include_router(ai_router)
+from .platform_actions import router as registry_router
+app.include_router(registry_router)
+from .actions import routes as action_routes, public as public_actions
+app.include_router(action_routes(require_app))
+from .inbox import routes as inbox_routes
+app.include_router(inbox_routes(require_app))
 from .connections import routes
 app.include_router(routes(require_app))
 app.include_router(access_routes(require_app))
+from .meta_instagram import routes as official_routes
+app.include_router(official_routes(require_app))
 from .instagram_connections import routes as instagram_routes
 app.include_router(instagram_routes(require_app))
 

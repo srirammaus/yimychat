@@ -3,6 +3,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Field, InspectorSection, BranchRows, Note } from "./Fields";
+import ReplyHandling from "./ReplyHandling";
 
 const ANSWER_TYPES = [
   { value: "text", label: "Free text" },
@@ -68,7 +69,7 @@ export default function AskInspector({ node, setConfig, setBranchTarget, ctx }) 
         </p>
       </InspectorSection>
 
-      <InspectorSection title="Validation" hint="A rejected answer re-asks the question instead of continuing.">
+      <InspectorSection title="Validation" hint="Use advanced reply handling to choose what happens after an invalid answer.">
         <div className="grid grid-cols-2 gap-2">
           <Field label="Rule">
             <Select value={validation.rule} onValueChange={(v) => setConfig({ validation: { ...validation, rule: v } })}>
@@ -102,31 +103,11 @@ export default function AskInspector({ node, setConfig, setBranchTarget, ctx }) 
             placeholder="Street, area and city"
           />
         </Field>
-        <Field label="Retry message">
-          <Textarea
-            value={config.retryMessage}
-            onChange={(e) => setConfig({ retryMessage: e.target.value })}
-            rows={2}
-            className="text-[11.5px]"
-          />
-        </Field>
-        <Field label="Wait for a reply" hint="How long before the no-reply branch runs.">
-          <div className="flex items-center gap-2">
-            <Input
-              type="number"
-              min={1}
-              max={1440}
-              value={config.timeoutMinutes}
-              onChange={(e) => setConfig({ timeoutMinutes: Number(e.target.value) })}
-              className="h-8 w-20 text-[11.5px]"
-            />
-            <span className="text-[11px] text-muted-foreground">minutes</span>
-          </div>
-        </Field>
       </InspectorSection>
 
+      <ReplyHandling node={node} ctx={ctx} setBranchTarget={setBranchTarget} />
       <InspectorSection title="Branches">
-        <BranchRows node={node} nodes={ctx.nodes} onTarget={setBranchTarget} />
+        <BranchRows node={node} nodes={ctx.nodes} only={["valid", "timeout"]} onTarget={setBranchTarget} />
       </InspectorSection>
 
       <Note>

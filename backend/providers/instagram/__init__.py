@@ -1,5 +1,6 @@
 """Experimental Instagrapi text transport. No login at import time."""
 import json
+import logging
 import os
 from sqlalchemy import select
 from ..base import Profile
@@ -24,13 +25,22 @@ def client_for(settings=None):
 
 
 def login(username, password, code):
-    client = client_for()
-    if not client.login(username, password, verification_code=code):
-        raise ValueError("Login incomplete")
-    account = client.account_info()
-    if not str(account.pk).isdigit() or account.username.lower() != username.lower():
-        raise ValueError("Account mismatch")
-    return client, str(account.pk)
+    step = "client setup"
+    try:
+        client = client_for()
+        step = "login"
+        if not client.login(username, password, verification_code=code):
+            raise ValueError("Login incomplete")
+        step = "account lookup"
+        account = client.account_info()
+        step = "account validation"
+        if not str(account.pk).isdigit() or account.username.lower() != username.lower():
+            raise ValueError("Account mismatch")
+        return client, str(account.pk)
+    except Exception as exc:
+        # Provider error messages and tracebacks can contain authentication data.
+        logging.getLogger(__name__).warning("Instagram %s failed (%s)", step, type(exc).__name__)
+        raise
 
 
 def cipher():

@@ -5,10 +5,14 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import select
 
+from ai.choices import recognition_issue
 from providers.registry import capabilities
 from .channel_access import require_channel
 from .access import current_user
 from .db import tenant_session
+from .parallel_validation import validate_actions
+from .platform_ai import available
+from .actions import lock_catalog
 from .models import connections, flows, flow_versions
 
 
@@ -23,16 +27,23 @@ class Graph(BaseModel):
             if not isinstance(key, str) or not key or key in ids:
                 raise ValueError("Each step needs a unique ID")
             ids.add(key)
-            if node.get("type") not in ("trigger", "message", "choices", "ask", "condition", "delay", "end"):
+            if node.get("type") not in ("trigger", "message", "choices", "ask", "condition", "delay", "end", "action", "background", "fork", "join"):
                 raise ValueError("Unsupported step")
             if not isinstance(node.get("config"), dict) or not isinstance(node.get("branches"), list):
                 raise ValueError("Invalid step configuration")
+            if any(not isinstance(b, dict) or not isinstance(b.get("key"), str)
+                   or (b.get("to") is not None and not isinstance(b["to"], str)) for b in node["branches"]):
+                raise ValueError("Invalid branch destination")
+            for field in ("actionKey", "forkId", "joinId", "saveTo"):
+                if field in node["config"] and not isinstance(node["config"][field], str):
+                    raise ValueError("Invalid action configuration")
             for field in ("options", "blocks"):
                 values = node["config"].get(field, [])
                 if not isinstance(values, list) or not all(isinstance(item, dict) for item in values):
                     raise ValueError("Invalid content")
-            if not all(isinstance(branch, dict) for branch in node["branches"]):
-                raise ValueError("Invalid branches")
+            if any(o.get("to") is not None and not isinstance(o["to"], str)
+                   for o in node["config"].get("options", [])):
+                raise ValueError("Invalid option destination")
         return self
 
 
@@ -49,7 +60,38 @@ class Draft(Graph, Revision):
     pass
 
 
-def validate_publish(nodes, channel):
+def validate_reply_settings(node, by_id):
+    config = node["config"]
+    minutes = config.get("timeoutMinutes", 30)
+    if not config.get("saveTo") or type(minutes) is not int or not 1 <= minutes <= 525600:
+        raise HTTPException(422, "Set a reply variable and a whole number of minutes from 1 to 525600.")
+    mode = config.get("invalidReplyMode", "repeat")
+    limit = config.get("maxInvalidReplies")
+    message = config.get("retryMessage", "")
+    if mode not in ("repeat", "message", "branch"):
+        raise HTTPException(422, "Choose how to handle invalid replies.")
+    if not isinstance(message, str) or (mode == "message" and not message.strip()):
+        raise HTTPException(422, "Enter a retry message or repeat the prompt.")
+    if limit is not None and (type(limit) is not int or limit < 1 or mode == "branch"):
+        raise HTTPException(422, "Use a positive whole invalid reply limit only when retrying.")
+
+    required = "invalid" if mode == "branch" else "retry_limit" if limit is not None else None
+    keys = [b["key"] for b in node["branches"]]
+    if len(set(keys)) != len(keys) or set(keys).intersection({"invalid", "retry_limit"}) != (
+            {required} if required else set()):
+        raise HTTPException(422, "Check the invalid reply and retry limit branches.")
+    for edge in node["branches"]:
+        target = edge.get("to")
+        if edge["key"] == required and not target:
+            raise HTTPException(422, "Connect the invalid reply or retry limit branch to a step.")
+        if edge["key"] in ("invalid", "retry_limit", "timeout") and target:
+            destination = by_id.get(target)
+            if not destination or destination["type"] == "trigger" or (
+                    edge["key"] != "timeout" and target == node["id"]):
+                raise HTTPException(422, "Choose a valid destination for the reply branch.")
+
+
+def validate_publish(nodes, channel, ai_allowed=False):
     caps = capabilities(channel)
     if not caps["connected"]:
         raise HTTPException(409, "Connect the selected channel before publishing.")
@@ -74,13 +116,28 @@ def validate_publish(nodes, channel):
         config = node["config"]
         kind = node["type"]
         if kind == "trigger":
-            if config.get("aiIntent") or not config.get("enabled", True):
-                raise HTTPException(422, "Enable the keyword trigger and disable AI intent.")
+            if not config.get("enabled", True):
+                raise HTTPException(422, "Turn on Trigger enabled under When this runs.")
+            if not isinstance(config.get("aiIntent", False), bool):
+                raise HTTPException(422, "Choose whether AI intent is enabled.")
+            if config.get("aiIntent"):
+                if not ai_allowed:
+                    raise HTTPException(422, "AI intent requires an approved workspace and active AI connection.")
+                examples = config.get("intentExamples")
+                def valid(value, limit):
+                    return isinstance(value, str) and bool(value.strip()) and len(value) <= limit
+                if (not valid(config.get("intentName"), 64) or not valid(config.get("intentDescription"), 300)
+                        or not isinstance(examples,list) or not 1 <= len(examples) <= 5
+                        or not all(valid(e,150) for e in examples)
+                        or not isinstance(config.get("keywords"),list)
+                        or not all(isinstance(k,str) for k in config["keywords"])
+                        or not any(valid(k,150) for k in config["keywords"])
+                        or not any(b["key"]=="match" and b.get("to") for b in node["branches"])):
+                    raise HTTPException(422, "Add a keyword, a match destination, an intent name, description and 1 to 5 examples.")
             if not config.get("defaultReply") and not any(str(k).strip() for k in config.get("keywords", [])):
                 raise HTTPException(422, "Add a keyword or enable the default reply.")
         if kind in ("ask", "choices"):
-            if not config.get("saveTo") or not 1 <= config.get("timeoutMinutes", 30) <= 525600:
-                raise HTTPException(422, "Set a reply variable and a positive timeout.")
+            validate_reply_settings(node, by_id)
             validation = config.get("validation", {})
             if validation.get("rule") == "pattern" or config.get("answerType") == "choice":
                 raise HTTPException(422, "Use a supported validation rule or a choices step.")
@@ -100,8 +157,11 @@ def validate_publish(nodes, channel):
         if kind == "choices":
             if caps.get("choices") != "fallback" or not config.get("numberedFallback"):
                 raise HTTPException(422, "Enable numbered replies for this connection.")
-            if not options or any(not o.get("label") or not o.get("id") or not o.get("to") for o in options):
+            if not options or any(not isinstance(o, dict) or not o.get("label") or not o.get("id") or not o.get("to") for o in options):
                 raise HTTPException(422, "Label and connect every choice.")
+            issue = recognition_issue(config, ai_allowed)
+            if issue:
+                raise HTTPException(422, issue)
         for edge in node["branches"] + options:
             if edge.get("to"):
                 if not isinstance(edge["to"], str):
@@ -117,6 +177,7 @@ def routes(require_app):
     @router.post("")
     def create(app_id: UUID, data: NewFlow, tenant=Depends(require_app)):
         with tenant_session(tenant) as conn:
+            lock_catalog(conn, app_id)
             channel = conn.execute(select(connections).where(connections.c.id == data.connection_id,
                     connections.c.application_id == app_id)).first()
             if not channel or not capabilities(channel)["steps"]:
@@ -127,6 +188,7 @@ def routes(require_app):
                 .returning(flows)).mappings().one()
 
     def locked(conn, app_id, fid, revision):
+        lock_catalog(conn, app_id)
         flow = conn.execute(select(flows).where(flows.c.application_id == app_id,
             flows.c.id == fid).with_for_update()).first()
         if not flow:
@@ -143,17 +205,28 @@ def routes(require_app):
                 draft_graph={"nodes":data.nodes}, draft_revision=data.revision + 1)
                 .returning(flows)).mappings().one()
 
+    def reviewed(conn, tenant, app_id, fid, revision):
+        flow = locked(conn, app_id, fid, revision)
+        channel = conn.execute(select(connections).where(connections.c.id == flow.connection_id,
+            connections.c.application_id == app_id)).one()
+        require_channel(conn, tenant, f"{channel.channel}.{channel.provider}")
+        validate_publish(flow.draft_graph["nodes"], channel, available(conn))
+        return flow, channel, validate_actions(conn, app_id, flow.draft_graph["nodes"])
+
+    @router.post("/{fid}/review", status_code=204)
+    def review(app_id: UUID, fid: UUID, data: Revision, tenant=Depends(require_app)):
+        with tenant_session(tenant) as conn:
+            reviewed(conn, tenant, app_id, fid, data.revision)
+
     @router.post("/{fid}/publish")
     def publish(app_id: UUID, fid: UUID, data: Revision, tenant=Depends(require_app), user=Depends(current_user)):
         with tenant_session(tenant) as conn:
-            flow = locked(conn, app_id, fid, data.revision)
-            channel = conn.execute(select(connections).where(connections.c.id == flow.connection_id,
-                connections.c.application_id == app_id)).one()
-            require_channel(conn, tenant, f"{channel.channel}.{channel.provider}")
-            validate_publish(flow.draft_graph["nodes"], channel)
+            flow, channel, pinned = reviewed(conn, tenant, app_id, fid, data.revision)
             latest = conn.execute(select(flow_versions).where(flow_versions.c.flow_id == fid)
                 .order_by(flow_versions.c.version_no.desc()).limit(1)).first()
             snapshot = dict(capabilities(channel), provider=channel.provider, channel=channel.channel)
+            if pinned:
+                snapshot["actions"] = pinned
             if (latest and latest.graph == flow.draft_graph and latest.connection_id == channel.id
                     and latest.capability_snapshot == snapshot):
                 return {"version_id": latest.id, "version": latest.version_no}

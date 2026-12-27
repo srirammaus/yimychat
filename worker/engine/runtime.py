@@ -3,34 +3,8 @@ import re
 from datetime import date, timedelta
 
 
-def branch(node, key):
-    return next((edge.get("to") for edge in node["branches"] if edge.get("key") == key), None)
-
-
-def matches(value, operator, expected):
-    actual = str(value).casefold()
-    expected = str(expected).casefold()
-    if operator == "whole_word":
-        return bool(re.search(r"(?<!\w)" + re.escape(expected) + r"(?!\w)", actual))
-    return {"contains": expected in actual, "starts_with": actual.startswith(expected),
-            "equals": actual == expected, "not_equals": actual != expected,
-            "is_set": bool(actual)}.get(operator, False)
-
-
-def select_trigger(versions, text):
-    candidates = []
-    for version in versions:
-        trigger = next(n for n in version.graph["nodes"] if n["type"] == "trigger")
-        config = trigger["config"]
-        if not config.get("enabled", True):
-            continue
-        hit = any(matches(text, config.get("match", "contains"), word.strip())
-                  for word in config.get("keywords", []) if word.strip())
-        if hit or config.get("defaultReply"):
-            target = branch(trigger, "match" if hit else "default")
-            if target:
-                candidates.append((not hit, config.get("priority", 1), str(version.id), version, target))
-    return min(candidates)[3:] if candidates else (None, None)
+from ai.choices import local_choice
+from ai.routing import branch, matches, pick as select_trigger
 
 
 def valid_answer(text, config, today):
@@ -58,7 +32,7 @@ def valid_answer(text, config, today):
     return rule == "none"
 
 
-def advance(graph, start, variables, now, *, resume=False, reply=None, choices=None):
+def advance(graph, start, variables, now, *, resume=False, reply=None, choices=None, effects=None, completion=None):
     nodes = {node["id"]: node for node in graph["nodes"]}
     values = dict(variables)
     output = []
@@ -69,21 +43,40 @@ def advance(graph, start, variables, now, *, resume=False, reply=None, choices=N
         return re.sub(r"{{\s*([\w.]+)\s*}}", lambda m: str(values.get(m[1], "")), text)
 
     key = start
+    retrying = False
     if resume:
         node = nodes[key]
         config = node["config"]
-        if reply is None:
+        if completion is not None:
+            values.update(completion["values"])
+            key = branch(node, completion["outcome"])
+        elif reply is None:
             key = branch(node, "continue" if node["type"] == "delay" else "timeout")
-        elif node["type"] == "choices":
-            option = choices.get(reply)
+        else:
+            # This JSON is scoped to the current wait. Only numbered keys are options.
+            waiting = choices or {}
+            menu = node["type"] == "choices"
+            option = waiting.get(local_choice(config, waiting, reply)[0]) if menu else None
             if option:
                 values[config["saveTo"]] = option["id"]
                 key = option["to"]
-        elif valid_answer(reply, config, now.date()):
-            values[config["saveTo"]] = reply
-            key = branch(node, "valid")
-        else:
-            output.append(("ask", config.get("retryMessage") or "Please try again."))
+            elif not menu and valid_answer(reply, config, now.date()):
+                values[config["saveTo"]] = reply
+                key = branch(node, "valid")
+            elif config.get("invalidReplyMode") == "branch":
+                key = branch(node, "invalid")
+            else:
+                count = waiting.get("_invalidReplies", 0) + 1
+                limit = config.get("maxInvalidReplies")
+                if limit is not None and count >= limit:
+                    key = branch(node, "retry_limit")
+                else:
+                    retrying = True
+                    if limit is not None:
+                        state["expected_choices_json"]["_invalidReplies"] = count
+                    message = config.get("retryMessage") or ("" if menu else "Please try again.")
+                    if message.strip():
+                        output.append((node["type"], message))
 
     visited = set()
     while key:
@@ -94,6 +87,13 @@ def advance(graph, start, variables, now, *, resume=False, reply=None, choices=N
         state["node_id"] = key
         config = node["config"]
         kind = node["type"]
+        if kind in ("action", "background", "fork"):
+            effects.append((node, dict(values)))
+            if kind == "background":
+                key = branch(node, "next")
+                continue
+            state.update(status="waiting_action", node_id=config.get("joinId") if kind == "fork" else key)
+            return state, output
         if kind == "end":
             break
         if kind in ("choices", "ask", "delay"):
@@ -102,11 +102,13 @@ def advance(graph, start, variables, now, *, resume=False, reply=None, choices=N
             else:
                 prompt = render(config["question"])
                 if kind == "choices":
-                    options = {str(i): item for i, item in enumerate(config["options"], 1)}
-                    state["expected_choices_json"] = options
+                    options = {str(i): dict(item, label=render(item["label"]))
+                               for i, item in enumerate(config["options"], 1)}
+                    state["expected_choices_json"].update(options)
                     for index, option in options.items():
-                        prompt += f"\n{index}. " + render(option["label"])
-                output.append((kind, prompt))
+                        prompt += f"\n{index}. " + option["label"]
+                if not retrying or config.get("invalidReplyMode") != "message":
+                    output.append((kind, prompt))
                 wait = timedelta(minutes=config.get("timeoutMinutes", 30))
             state["waiting_until"] = now + wait
             return state, output

@@ -47,16 +47,16 @@ export function Note({ tone = "neutral", children }) {
   );
 }
 
-export function NodeTargetSelect({ value, onChange, nodes, excludeId, id }) {
+export function NodeTargetSelect({ value, onChange, nodes, excludeId, id, label }) {
   return (
     <Select value={value || "none"} onValueChange={(v) => onChange(v === "none" ? null : v)}>
-      <SelectTrigger id={id} className="h-8 w-full text-[11.5px]">
+      <SelectTrigger id={id} aria-label={label} className="h-8 w-full text-[11.5px]">
         <SelectValue placeholder="Choose a step" />
       </SelectTrigger>
       <SelectContent>
-        <SelectItem value="none">Not connected</SelectItem>
+        <SelectItem value="none">No next step</SelectItem>
         {nodes
-          .filter((n) => n.id !== excludeId)
+          .filter((n) => n.id !== excludeId && !n.config?.forkId && n.type !== "trigger")
           .map((n) => (
             <SelectItem key={n.id} value={n.id}>
               {n.title} · {(NODE_TYPES[n.type] || {}).label || n.type}
@@ -80,9 +80,11 @@ export function BranchRows({ node, nodes, onTarget, branches: suppliedBranches, 
               <span className={cn("inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[9.5px] font-semibold", tone.chip)}>
                 <ArrowRight className="h-2.5 w-2.5" aria-hidden="true" /> {branch.label}
               </span>
-              {!branch.to && <span className="text-[9.5px] font-medium text-amber-700">Needs a destination</span>}
+              {!branch.to && (branch.key === "timeout" && ["choices","ask"].includes(node?.type)
+                ? <span className="text-[9.5px] text-muted-foreground">Ends the run</span>
+                : <span className="text-[9.5px] font-medium text-amber-700">Needs a destination</span>)}
             </div>
-            <NodeTargetSelect value={branch.to} onChange={(to) => (setBranchTarget || onTarget)(branch.key, to)} nodes={nodes} excludeId={node?.id} />
+            <NodeTargetSelect label={branch.label + " destination"} value={branch.to} onChange={(to) => (setBranchTarget || onTarget)(branch.key, to)} nodes={nodes} excludeId={node?.id} />
           </div>
         );
       })}

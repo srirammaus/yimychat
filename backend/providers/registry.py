@@ -1,7 +1,7 @@
 """Only registered transports can advertise automation options."""
-from . import waha, instagram
+from . import waha, instagram, meta_instagram
 
-PROVIDERS = {"waha": waha, "instagrapi": instagram}
+PROVIDERS = {"waha": waha, "instagrapi": instagram, "meta": meta_instagram}
 
 
 def capabilities(connection):
@@ -11,6 +11,8 @@ def capabilities(connection):
     profile = adapter.PROFILE
     modes = profile.resolve(connection.capabilities_json)
     steps = ["condition", "delay", "end"]
+    if connection.provider in ("waha", "instagrapi", "meta"):
+        steps.extend(["action", "background", "fork", "join"])
     choices = "unavailable"
     content = {}
     if modes.get("text") == "native":

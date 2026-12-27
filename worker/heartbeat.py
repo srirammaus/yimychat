@@ -6,6 +6,8 @@ from core.models import heartbeat
 
 MAIN = 1
 INSTAGRAM = 2
+ACTIONS = 3
+INTENT = 4
 
 
 def beat(worker_id):

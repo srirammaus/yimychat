@@ -36,6 +36,13 @@ class Integration(unittest.TestCase):
         with engine.connect() as conn:
             for table in (messages, jobs):
                 self.assertEqual(len(conn.execute(select(table).where(table.c.application_id == app_id)).all()), 1)
+        inbox = f"/apps/{app_id}/connections/{cid}/inbox"
+        with patch.object(waha, "inspect_session") as inspect:
+            thread, = client.get(inbox).json()["items"]
+            self.assertEqual(thread["contact"], "123@c.us")
+            self.assertEqual(client.get(inbox, params={"conversation": thread["id"]}).json()["items"][0]["text"], "hi")
+            self.assertEqual(client.get(f"/apps/{app_id}/waha/{cid}?cached=true").json()["status"], "WORKING")
+            inspect.assert_not_called()
         from core.models import connections
         with engine.begin() as conn:
             conn.execute(connections.update().where(connections.c.id == cid).values(status="WORKING"))

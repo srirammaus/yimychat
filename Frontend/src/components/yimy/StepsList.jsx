@@ -13,6 +13,7 @@ function buildSequence(nodes) {
     const node = byId.get(id);
     if (!node) return;
     if (seen.has(id)) {
+      if (node.type === "join") return;
       rows.push({ node, via, depth, loop: true });
       return;
     }
@@ -22,7 +23,7 @@ function buildSequence(nodes) {
     if (node.type === "choices") {
       (node.config?.options || []).forEach((opt) => targets.push({ label: opt.label, to: opt.to }));
     }
-    (node.branches || []).forEach((b) => targets.push({ label: b.label, to: b.to }));
+    (node.branches || []).filter(b => b.key !== "default" || node.config.defaultReply).forEach((b) => targets.push({ label: b.label, to: b.to }));
     targets.forEach((t) => {
       if (t.to) walk(t.to, t.label, Math.min(depth + 1, 5));
     });

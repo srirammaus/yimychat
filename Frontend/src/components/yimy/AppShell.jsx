@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { Link, NavLink, Outlet, useLocation } from "react-router-dom";
 import {
+  Cpu,
   LayoutDashboard,
   Workflow,
   Users,
@@ -166,7 +167,15 @@ function SidebarBody({ onNavigate, collapsed = false, onToggleCollapse }) {
             <NavItem item={{ label: "Channel Management", to: "/platform/channels", icon: Settings }}
               unread={0} onNavigate={onNavigate} collapsed={collapsed} />
           </li>}
-          {setupNav.filter(item => demo || item.to === "/channels").map((item) => (
+          {!demo && user?.is_platform_admin && <li>
+            <NavItem item={{ label: "AI Management", to: "/platform/ai", icon: Cpu }}
+              unread={0} onNavigate={onNavigate} collapsed={collapsed} />
+          </li>}
+          {!demo && user?.is_platform_admin && <li>
+            <NavItem item={{ label: "Action Registry", to: "/platform/action-registry", icon: Zap }}
+              unread={0} onNavigate={onNavigate} collapsed={collapsed} />
+          </li>}
+          {setupNav.filter(item => demo || ["/channels", "/actions"].includes(item.to)).map((item) => (
             <li key={item.to}>
               <NavItem item={item} unread={0} onNavigate={onNavigate} collapsed={collapsed} />
             </li>

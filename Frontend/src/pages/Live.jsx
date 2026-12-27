@@ -1,3 +1,4 @@
+import MetaInstagramCard from "./channels/MetaInstagramCard";
 import { InstagramCard } from "./channels/InstagramCard";
 import { WahaCard } from "./channels/WahaCard";
 import { useAuth } from "../lib/AuthContext";
@@ -47,9 +48,9 @@ export function AccountForm() {
 
 const channels = [
   { channel: "whatsapp", provider: "waha", Card: WahaCard },
+  { channel: "instagram", provider: "meta", Card: MetaInstagramCard },
   { channel: "instagram", provider: "instagrapi", Card: InstagramCard },
   { channel: "whatsapp", provider: "meta", label: "WhatsApp Cloud API" },
-  { channel: "instagram", provider: "meta", label: "Instagram" },
   { channel: "messenger", provider: "meta", label: "Messenger" },
 ];
 
@@ -75,7 +76,7 @@ export function WhatsApp() {
     {!access && <p role="status">{policy?.failed ? "Unable to load channel access. Retrying…" : "Loading channels…"}</p>}
     {access && channels.filter(item => item.Card).map(({ channel, provider, Card }) => {
       if (!access[channel + "." + provider]) return <section key={provider} className="rounded-xl border bg-card p-5">
-        <h2 className="font-semibold">{channel === "whatsapp" ? "WhatsApp · WAHA" : "Instagram · Instagrapi"}</h2>
+        <h2 className="font-semibold">{provider === "meta" ? "Instagram (official)" : channel === "whatsapp" ? "WhatsApp · WAHA" : "Instagram · Instagrapi"}</h2>
         <p className="text-sm text-muted-foreground">Disabled by your platform administrator</p>
       </section>;
       const matches = connections.filter(c => c.channel === channel && c.provider === provider);

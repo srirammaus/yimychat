@@ -20,13 +20,16 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { useToast } from "@/components/ui/use-toast";
 import { useYimy } from "@/lib/yimy/store";
 import { createNode } from "@/lib/yimy/nodeCatalog";
-import AutomationCanvas from "@/components/yimy/AutomationCanvas";
+import { replyIssue, withReplyBranches } from "@/lib/yimy/replyHandling";
+import { recognitionIssue } from "@/lib/yimy/choiceRecognition";
+import AutomationCanvas, { placeCopies } from "@/components/yimy/AutomationCanvas";
 import Inspector from "@/components/yimy/inspector/Inspector";
 import StepsList from "@/components/yimy/StepsList";
 import { demo } from "@/lib/yimy/apiClient";
 import { DraftPreview } from "./LiveFlows";
 import PreviewChat from "@/components/yimy/PreviewChat";
 import PublishDialog from "@/components/yimy/PublishDialog";
+import { configure, buildGroup, groupFor, resize, outcomes, sources, copyGroup } from "@/lib/yimy/parallel";
 import AddStepMenu from "@/components/yimy/AddStepMenu";
 import { StatusPill, DemoBadge } from "@/components/yimy/primitives";
 import { cn } from "@/lib/utils";
@@ -34,7 +37,7 @@ import { cn } from "@/lib/utils";
 export default function Builder() {
   const { id } = useParams();
   const [searchParams] = useSearchParams();
-  const { automations, application, connections, actions, knowledge, teams, saveAutomationDraft, loading } = useYimy();
+  const { aiIntentAvailable, automations, application, connections, actions, knowledge, teams, saveAutomationDraft, loading } = useYimy();
   const { toast } = useToast();
 
   const automation = automations.find((a) => a.id === id) || null;
@@ -47,6 +50,7 @@ export default function Builder() {
   const [mobileTab, setMobileTab] = useState("steps");
   const [search, setSearch] = useState("");
   const [publishOpen, setPublishOpen] = useState(false);
+  const editorPanel = useRef(null);
   const [inspectorWidth, setInspectorWidth] = useState(392);
   const [resizingInspector, setResizingInspector] = useState(false);
   const dirty = useRef(false);
@@ -74,7 +78,7 @@ export default function Builder() {
 
   useEffect(() => {
     if (!automation) return;
-    setNodes(automation.nodes || []);
+    setNodes((automation.nodes || []).map(node => withReplyBranches(node)));
     setSelectedId((automation.nodes || []).find((n) => n.type === "trigger")?.id || automation.nodes?.[0]?.id || null);
     setPast([]);
     setFuture([]);
@@ -153,15 +157,55 @@ export default function Builder() {
 
   const review = useMemo(() => {
     const blockers = [];
+    const byId = new Map(nodes.map(node => [node.id, node]));
+    const reachable = new Set(nodes.filter(node => node.type === "trigger").map(node => node.id));
+    for (const id of reachable) {
+      const node = byId.get(id);
+      for (const edge of [...(node.branches || []), ...(node.config?.options || [])]) {
+        if (byId.has(edge.to)) reachable.add(edge.to);
+      }
+    }
+    const disconnected = new Set();
+    for (const node of nodes) {
+      if (reachable.has(node.id)) continue;
+      disconnected.add(node.id);
+      blockers.push({ nodeId: node.id, title: `Connect “${node.title}” (${node.id}) to the trigger or remove it.` });
+    }
+    if (nodes.length === 1 && reachable.size) blockers.push({ title: "Connect a step to the trigger." });
     if (!nodes.some((node) => node.type === "trigger")) blockers.push({ title: "Add a trigger step." });
     nodes.forEach((node) => {
+      if (node.type === "choices") {
+        const issue = recognitionIssue(node.config, aiIntentAvailable);
+        if (issue) blockers.push({ nodeId:node.id, title:node.title + " — " + issue });
+      }
+      if (["ask","choices"].includes(node.type)) {
+        const issue = replyIssue(node);
+        if (issue) blockers.push({ nodeId:node.id, title:node.title + " — " + issue });
+      }
+      if (!demo && node.type === "trigger") {
+        const config = node.config || {};
+        if (config.enabled === false) blockers.push({ nodeId: node.id, title: "Turn on Trigger enabled under When this runs." });
+        if (config.aiIntent && !aiIntentAvailable) blockers.push({nodeId:node.id, title:"Enable workspace AI access or turn off AI intent."});
+        if (config.aiIntent && (!config.intentName?.trim() || !config.intentDescription?.trim()
+            || !config.intentExamples?.length || config.intentExamples.length > 5
+            || config.intentExamples.some(e=>!e.trim() || e.length > 150)
+            || !config.keywords?.some(k=>k.trim()) || !node.branches.some(b=>b.key==="match" && b.to))) {
+          blockers.push({nodeId:node.id, title:"Add a keyword, match destination, intent name, description and 1 to 5 short examples."});
+        }
+        if (!config.defaultReply && !config.keywords?.some(word => word.trim())) {
+          blockers.push({ nodeId: node.id, title: "Add a trigger phrase or enable the default reply." });
+        }
+      }
+      if (!demo && node.type !== "trigger" && !connection?.steps?.includes(node.type)) {
+        blockers.push({ nodeId: node.id, title: node.title + " is unavailable on this connection." });
+      }
       if (node.type === "trigger" && (!connection || connection.status !== "connected")) blockers.push({ nodeId: node.id, title: "Connect a channel for the trigger." });
       if (node.type === "action" && !actions.some((action) => action.key === node.config?.actionKey && action.status === "configured")) blockers.push({ nodeId: node.id, title: `${node.title}: choose a configured business action.` });
       if (node.type === "ai" && !knowledge.some((item) => item.id === node.config?.knowledgeId && item.sources?.some((source) => source.status === "ready"))) blockers.push({ nodeId: node.id, title: `${node.title}: choose ready knowledge.` });
       if (node.type === "handoff" && !teams.some((item) => item.id === node.config?.teamId && item.inboxEnabled)) blockers.push({ nodeId: node.id, title: `${node.title}: enable a team inbox.` });
     });
-    return { blockers };
-  }, [nodes, connection, actions, knowledge, teams]);
+    return { blockers, disconnected };
+  }, [nodes, connection, actions, knowledge, teams, aiIntentAvailable]);
   const issuesByNode = useMemo(() => {
     const map = {};
     review.blockers.forEach((b) => {
@@ -178,18 +222,24 @@ export default function Builder() {
   };
 
   const updateNode = (nodeId, patch) => {
+    if (patch.laneCount) {
+      const group = groupFor(nodes, nodes.find(n => n.id === nodeId));
+      apply([...nodes.filter(n => !group.includes(n)), ...resize(group, patch.laneCount, actions)]);
+      return;
+    }
     apply(nodes.map((n) => (n.id === nodeId ? { ...n, ...patch } : n)));
   };
 
-  const addStep = (type, sourceId = selected?.id) => {
+  const addStep = (type, sourceId = selected?.id, branchKey) => {
     if (!demo && !connection?.steps?.includes(type)) return;
     const source = nodes.find((node) => node.id === sourceId);
     if (!source) return;
-    if (!(source.branches || []).length) {
+    const available = sources(source);
+    if (!available.length) {
       toast({ title: "This step ends the run", description: "Pick a step with a branch before adding another." });
       return;
     }
-    const newNode = createNode(type, {
+    let newNode = createNode(type, {
       actionKey: actions.find((a) => a.status === "configured")?.key || actions[0]?.key,
       knowledgeId: knowledge.find((k) => k.audience === "customer")?.id,
       teamId: teams[0]?.id,
@@ -197,39 +247,28 @@ export default function Builder() {
     });
 
     if (!demo && type === "message") newNode.config.blocks[0].text = "";
-    let nextNodes = [...nodes, newNode];
-    let displaced = null;
-
-    if (source.type === "choices") {
-      const options = source.config.options || [];
-      const target = options.find((o) => !o.to) || options[0];
-      if (target) {
-        displaced = target.to;
-        nextNodes = nextNodes.map((n) =>
-          n.id === source.id
-            ? { ...n, config: { ...n.config, options: options.map((o) => (o.id === target.id ? { ...o, to: newNode.id } : o)) } }
-            : n
-        );
-      }
-    } else {
-      const branches = source.branches || [];
-      const target = branches.find((b) => !b.to) || branches[0];
-      displaced = target.to;
-      nextNodes = nextNodes.map((n) =>
-        n.id === source.id ? { ...n, branches: n.branches.map((b) => (b.key === target.key ? { ...b, to: newNode.id } : b)) } : n
-      );
+    const target = available.find(b => b.key === branchKey) || available.find(b => !b.to) || available[0];
+    const displaced = target.to;
+    if (!demo && ["background", "action"].includes(type)) {
+      const spec = actions.find(a => type === "action" || a.idempotent || a.readOnly);
+      newNode = configure(newNode, spec, "result");
+      if (type === "action") newNode.branches = outcomes();
     }
-
-    if (displaced && newNode.branches?.length) {
-      nextNodes = nextNodes.map((n) =>
-        n.id === newNode.id ? { ...n, branches: n.branches.map((b, i) => (i === 0 ? { ...b, to: displaced } : b)) } : n
-      );
+    const nextNodes = nodes.map(n => n.id !== source.id ? n : {
+      ...n, branches: n.branches.map(b => b.key === target.key ? { ...b, to: newNode.id } : b),
+      config: n.config.options ? { ...n.config, options: n.config.options.map(o =>
+        o.id === target.key ? { ...o, to: newNode.id } : o) } : n.config,
+    });
+    if (type === "fork") nextNodes.push(...buildGroup(newNode, actions, displaced));
+    else {
+      if (displaced && newNode.branches.length) newNode.branches[0].to = displaced;
+      nextNodes.push(newNode);
     }
-
     apply(nextNodes);
     setSelectedId(newNode.id);
     setRightTab("edit");
-    toast({ title: "Step added", description: "It is connected on the first open branch — adjust it in the inspector." });
+    setMobileTab("edit");
+    toast({ title: "Step added", description: "Connected to " + target.label });
   };
 
   const connect = (sourceId, output, targetId) => {
@@ -249,23 +288,32 @@ export default function Builder() {
   };
 
   const deleteNode = (nodeId) => {
+    const group = groupFor(nodes, nodes.find(n => n.id === nodeId));
+    const removed = new Set(group.map(n => n.id));
     const next = nodes
-      .filter((n) => n.id !== nodeId)
+      .filter((n) => !removed.has(n.id))
       .map((n) => ({
         ...n,
-        branches: (n.branches || []).map((b) => (b.to === nodeId ? { ...b, to: null } : b)),
+        branches: (n.branches || []).map((b) => (removed.has(b.to) ? { ...b, to: null } : b)),
         config: n.config?.options
-          ? { ...n.config, options: n.config.options.map((o) => (o.to === nodeId ? { ...o, to: null } : o)) }
+          ? { ...n.config, options: n.config.options.map((o) => (removed.has(o.to) ? { ...o, to: null } : o)) }
           : n.config,
       }));
     apply(next);
-    if (selectedId === nodeId) setSelectedId(next.find((n) => n.type === "trigger")?.id || next[0]?.id || null);
+    if (removed.has(selectedId)) setSelectedId(next.find((n) => n.type === "trigger")?.id || next[0]?.id || null);
   };
 
   const duplicateNode = (nodeId) => {
     if (!demo && nodes.find(n => n.id === nodeId)?.type === "trigger") return;
     const source = nodes.find((n) => n.id === nodeId);
     if (!source) return;
+    const group = groupFor(nodes, source);
+    if (group.length > 1) {
+      const copies = placeCopies(nodes, copyGroup(group));
+      apply([...nodes, ...copies]);
+      setSelectedId(copies[0].id);
+      return;
+    }
     const copy = {
       ...JSON.parse(JSON.stringify(source)),
       id: `n_${Math.random().toString(36).slice(2, 8)}`,
@@ -275,12 +323,13 @@ export default function Builder() {
     if (copy.config?.options) {
       copy.config.options = copy.config.options.map((o) => ({ ...o, to: null }));
     }
-    apply([...nodes, copy]);
+    apply([...nodes, ...placeCopies(nodes, [copy])]);
     setSelectedId(copy.id);
     toast({ title: "Step duplicated", description: "Its branches are unconnected until you rewire them." });
   };
 
   const jumpToNode = (nodeId) => {
+    setSearch("");
     setSelectedId(nodeId);
     setRightTab("edit");
     setPublishOpen(false);
@@ -328,7 +377,7 @@ export default function Builder() {
             <div className="flex items-center gap-2">
               <h1 className="truncate text-[15px] font-semibold leading-tight">{automation.name}</h1>
               <StatusPill tone={automation.status === "live" ? "green" : "amber"}>
-                {automation.status === "live" ? `Published` : "Draft"}
+                {automation.status === "live" ? "Published version available" : "Draft"}
               </StatusPill>
             </div>
           </div>
@@ -380,7 +429,9 @@ export default function Builder() {
             contextLabel={selected?.title}
             connection={connection}
             availability={availability}
-            disabled={!selected}
+            actions={actions}
+            outputs={sources(selected)}
+            disabled={!sources(selected).length}
           />
 
           <div className="ml-auto flex items-center gap-1.5">
@@ -457,7 +508,17 @@ export default function Builder() {
               setSelectedId(nodeId);
               setRightTab("edit");
             }}
+            onEdit={nodeId => {
+              setSelectedId(nodeId);
+              setRightTab("edit");
+              requestAnimationFrame(() => {
+                const field = editorPanel.current?.querySelector("[data-step-editor]");
+                field?.focus();
+                field?.select();
+              });
+            }}
             search={search}
+            disconnected={review.disconnected}
             issues={issuesByNode}
             onConnect={connect}
             onMoveNode={(nodeId, position) => apply(nodes.map((node) => node.id === nodeId ? { ...node, position } : node))}
@@ -467,7 +528,7 @@ export default function Builder() {
           />
         </div>
         <div role="separator" aria-label="Resize step editor" aria-orientation="vertical" aria-valuemin={300} aria-valuemax={680} aria-valuenow={inspectorWidth} tabIndex={0} onPointerDown={(event) => { event.preventDefault(); setResizingInspector(true); }} onKeyDown={(event) => { if (event.key === 'ArrowLeft') setInspectorWidth((width) => Math.min(680, width + 20)); if (event.key === 'ArrowRight') setInspectorWidth((width) => Math.max(300, width - 20)); }} className="group z-20 hidden w-2 shrink-0 cursor-col-resize touch-none items-center justify-center bg-background hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary md:flex" title="Drag to resize editor"><span className="h-12 w-1 rounded-full bg-border group-hover:bg-primary"/></div>
-        <aside style={{ width: inspectorWidth }} className="flex min-w-[300px] max-w-[680px] shrink-0 flex-col border-l border-border bg-card">
+        <aside ref={editorPanel} style={{ width: inspectorWidth }} className="flex min-w-[300px] max-w-[680px] shrink-0 flex-col border-l border-border bg-card">
           <Tabs value={rightTab} onValueChange={setRightTab} className="flex min-h-0 flex-1 flex-col">
             <TabsList className="mx-3 mt-3 grid grid-cols-2">
               <TabsTrigger value="edit" className="gap-1 text-[11.5px]">
@@ -494,13 +555,16 @@ export default function Builder() {
         </aside>
       </div>
 
-      <PublishDialog
+      {publishOpen && <PublishDialog
+        key={automation.id + "/" + automation.draft_revision}
+        blockers={review.blockers}
+        saved={saveState === "saved"}
         open={publishOpen}
         onOpenChange={setPublishOpen}
         automation={automation}
         nodes={nodes}
         onJumpToNode={jumpToNode}
-      />
+      />}
 
       {demo && <div className="pointer-events-none fixed bottom-3 left-1/2 z-40 hidden -translate-x-1/2 lg:block">
         <span className="pointer-events-auto inline-flex items-center gap-2 rounded-full border border-border bg-card/95 px-3 py-1 text-[10px] text-muted-foreground shadow-sm">

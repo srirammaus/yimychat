@@ -11,8 +11,12 @@ import {
   PlayCircle,
   Flag,
 } from "lucide-react";
+import { DEFAULT_REPLY_MINUTES } from "./replyHandling";
 
 export const NODE_TYPES = {
+  fork: { label: "Parallel / Fork", icon: GitBranch, description: "Run 2 to 4 independent lookups and join their results.", requires: [] },
+  join: { label: "Join / Merge", icon: GitBranch, description: "Wait for all lanes and route the outcome.", requires: [] },
+  background: { label: "Background Action", icon: Zap, description: "Queue a task and continue without waiting.", requires: ["action"] },
   trigger: {
     label: "Trigger",
     icon: Webhook,
@@ -82,6 +86,9 @@ export const NODE_TYPES = {
 };
 
 export const NODE_TONES = {
+  ...Object.fromEntries(["fork", "join", "background"].map(key => [key, {
+    iconWrap: "bg-cyan-50 text-cyan-700", chip: "bg-cyan-50 text-cyan-700", border: "border-cyan-200"
+  }])) ,
   trigger: { iconWrap: "bg-indigo-50 text-indigo-600", chip: "bg-indigo-50 text-indigo-700", border: "border-indigo-200" },
   message: { iconWrap: "bg-teal-50 text-teal-700", chip: "bg-teal-50 text-teal-700", border: "border-teal-200" },
   choices: { iconWrap: "bg-sky-50 text-sky-700", chip: "bg-sky-50 text-sky-700", border: "border-sky-200" },
@@ -104,6 +111,7 @@ export const BRANCH_TONES = {
   option: { color: "#0284c7", chip: "bg-sky-50 text-sky-800 border-sky-200" },
   business_error: { color: "#d97706", chip: "bg-amber-50 text-amber-900 border-amber-200" },
   invalid: { color: "#d97706", chip: "bg-amber-50 text-amber-900 border-amber-200" },
+  retry_limit: { color: "#c2410c", chip: "bg-orange-50 text-orange-800 border-orange-200" },
   unavailable: { color: "#d97706", chip: "bg-amber-50 text-amber-900 border-amber-200" },
   fallback: { color: "#7c3aed", chip: "bg-purple-50 text-purple-800 border-purple-200" },
   technical_error: { color: "#dc2626", chip: "bg-rose-50 text-rose-800 border-rose-200" },
@@ -144,6 +152,11 @@ export function createNode(type, options = {}) {
   const actionKey = options.actionKey || "get_pickup_slots";
 
   switch (type) {
+    case "fork":
+    case "join":
+      return base;
+    case "background":
+      return { ...base, branches: [{ key: "next", label: "Next", to: null }] };
     case "trigger":
       return {
         ...base,
@@ -184,6 +197,7 @@ export function createNode(type, options = {}) {
         config: {
           question: "What would you like to do?",
           saveTo: "menu_selection",
+          timeoutMinutes: DEFAULT_REPLY_MINUTES,
           numberedFallback: true,
           options: [
             { id: uid("opt"), label: "Option A", to: null },
@@ -202,7 +216,7 @@ export function createNode(type, options = {}) {
           saveTo: "flow_variable",
           validation: { rule: "none", value: "", hint: "" },
           retryMessage: "Sorry, that didn't look right. Please try again.",
-          timeoutMinutes: 30,
+          timeoutMinutes: DEFAULT_REPLY_MINUTES,
         },
         branches: [
           { key: "valid", label: "Reply received", to: null },
@@ -285,6 +299,9 @@ export function createNode(type, options = {}) {
 export function nodeSummary(node) {
   const c = node.config || {};
   switch (node.type) {
+    case "fork": return node.branches.length + " parallel lookups";
+    case "join": return "Wait for all results";
+    case "background": return "Continue immediately after queuing " + c.actionKey;
     case "trigger":
       return (c.keywords || []).slice(0, 3).join(", ") || "No phrases yet";
     case "message":
