@@ -311,7 +311,12 @@ export function nodeSummary(node) {
     case "ask":
       return c.question || "No question yet";
     case "condition":
-      return (c.rules || []).map((r) => `${r.field} ${r.operator} ${r.value || "…"}`).join(" and ") || "No rules yet";
+      return (c.rules || []).map(r => {
+        const values = r.values ?? [r.value];
+        const join = r.valueMode === "all" && r.operator !== "not_equals" ? " and " : " or ";
+        return [r.field, r.operator.replaceAll("_", " "), r.operator !== "is_set" && values.join(join),
+          r.operator !== "is_set" && r.typos > 0 && `(~${r.typos})`].filter(Boolean).join(" ");
+      }).join(c.matchAll === false ? " or " : " and ") || "No rules yet";
     case "delay":
       return `Wait ${c.amount} ${c.unit}`;
     case "action":

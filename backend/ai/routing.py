@@ -5,6 +5,43 @@ def branch(node, key):
     return next((edge.get("to") for edge in node["branches"] if edge.get("key") == key), None)
 
 
+def fuzzy_match(actual, expected, operator, limit):
+    # Rolling edit distance. Contains can start anywhere, prefix must start at zero.
+    if not actual or not expected:
+        return actual == expected
+    limit = min(limit, len(expected) - 1)
+    if operator == "equals" and abs(len(actual) - len(expected)) > limit:
+        return False
+    if operator == "starts_with":
+        actual = actual[:len(expected) + limit]
+    row = list(range(len(expected) + 1))
+    for index, char in enumerate(actual, 1):
+        next_row = [0 if operator == "contains" else index]
+        for j, target in enumerate(expected, 1):
+            next_row.append(min(row[j] + 1, next_row[-1] + 1, row[j-1] + (char != target)))
+        row = next_row
+        if operator != "equals" and row[-1] <= limit:
+            return True
+    return row[-1] <= limit
+
+
+def condition_matches(value, rule):
+    op = rule["operator"]
+    if op == "is_set":
+        return bool(str(value))
+    check = "equals" if op == "not_equals" else op
+    limit = rule.get("typos", 0)
+    def hit(target):
+        if matches(value, check, target):
+            return True
+        return bool(limit and fuzzy_match(str(value).casefold(), str(target).casefold(), check, limit))
+    targets = rule.get("values", [rule.get("value", "")])
+    combine = all if rule.get("valueMode") == "all" else any
+    if op == "not_equals":
+        return not any(hit(target) for target in targets)
+    return combine(hit(target) for target in targets)
+
+
 def matches(value, operator, expected):
     actual = str(value).casefold()
     expected = str(expected).casefold()

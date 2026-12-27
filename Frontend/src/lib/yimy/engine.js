@@ -112,30 +112,46 @@ function resolveField(field, sim, ctx) {
   return sim.variables[field] ?? "";
 }
 
-function evaluateCondition(node, sim, ctx) {
-  const rules = node.config.rules || [];
-  const results = rules.map((rule) => {
-    const left = String(resolveField(rule.field, sim, ctx) ?? "").toLowerCase();
-    const right = String(rule.value ?? "").toLowerCase();
-    switch (rule.operator) {
-      case "equals":
-        return left === right;
-      case "not_equals":
-        return left !== right;
-      case "contains":
-        return right ? left.includes(right) : Boolean(left);
-      case "exists":
-        return Boolean(left);
-      case "is_true":
-        return ["true", "yes", "granted", "1"].includes(left);
-      case "is_false":
-        return ["false", "no", "revoked", "0"].includes(left);
-      default:
-        return Boolean(left);
+// Rolling edit distance, with a free starting offset for substring matches.
+function fuzzyMatch(actual, expected, op, limit) {
+  if (!actual || !expected) return actual === expected;
+  const target = Array.from(expected);
+  limit = Math.min(limit, target.length - 1);
+  let row = Array.from({ length: target.length + 1 }, (_, i) => i);
+  let index = 0;
+  for (const char of actual) {
+    index++;
+    if (op === "starts_with" && index > target.length + limit) break;
+    const next = [op === "contains" ? 0 : index];
+    for (let j = 1; j <= target.length; j++) {
+      next.push(Math.min(row[j] + 1, next[j-1] + 1, row[j-1] + Number(char !== target[j-1])));
     }
+    row = next;
+    if (op !== "equals" && row.at(-1) <= limit) return true;
+  }
+  return row.at(-1) <= limit;
+}
+
+export function evaluateCondition(node, sim, ctx) {
+  const rules = node.config.rules || [];
+  const results = rules.map(rule => {
+    const left = String(resolveField(rule.field, sim, ctx) ?? "").toLowerCase();
+    const op = rule.operator === "not_equals" ? "equals" : rule.operator;
+    if (op === "exists" || op === "is_set") return Boolean(left);
+    if (op === "is_true") return ["true", "yes", "granted", "1"].includes(left);
+    if (op === "is_false") return ["false", "no", "revoked", "0"].includes(left);
+    const hit = value => {
+      const right = String(value).toLowerCase();
+      const exact = op === "contains" ? left.includes(right) :
+        op === "starts_with" ? left.startsWith(right) : left === right;
+      return exact || (rule.typos > 0 && fuzzyMatch(left, right, op, rule.typos));
+    };
+    const targets = rule.values ?? [rule.value ?? ""];
+    if (rule.operator === "not_equals") return !targets.some(hit);
+    return rule.valueMode === "all" ? targets.every(hit) : targets.some(hit);
   });
   if (!rules.length) return false;
-  return node.config.matchAll ? results.every(Boolean) : results.some(Boolean);
+  return node.config.matchAll !== false ? results.every(Boolean) : results.some(Boolean);
 }
 
 function summarizeResult(result) {

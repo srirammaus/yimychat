@@ -4,7 +4,7 @@ from datetime import date, timedelta
 
 
 from ai.choices import local_choice
-from ai.routing import branch, matches, pick as select_trigger
+from ai.routing import branch, condition_matches, pick as select_trigger
 
 
 def valid_answer(text, config, today):
@@ -116,7 +116,7 @@ def advance(graph, start, variables, now, *, resume=False, reply=None, choices=N
             output.extend(("message", render(block["text"])) for block in config["blocks"])
             key = branch(node, "next")
         elif kind == "condition":
-            checks = [matches(values.get(r["field"], ""), r["operator"], r.get("value", ""))
+            checks = [condition_matches(values.get(r["field"], ""), r)
                       for r in config["rules"]]
             passed = all(checks) if config.get("matchAll", True) else any(checks)
             key = branch(node, "true" if passed else "false")

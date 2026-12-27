@@ -1,4 +1,4 @@
-import { previewOperations } from "../lib/yimy/engine";
+import { evaluateCondition, previewOperations } from "../lib/yimy/engine";
 import { replySummary, DEFAULT_REPLY_MINUTES } from "../lib/yimy/replyHandling";
 import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
@@ -69,9 +69,21 @@ export default function LiveFlows() {
 
 export function DraftPreview({ nodes }) {
   const [outcome, setOutcome] = useState("success");
+  const [variables, setVariables] = useState({});
   const trace = previewOperations(nodes, outcome);
   return <div className="h-full space-y-3 overflow-y-auto rounded-lg bg-secondary p-4">
     <h3 className="font-semibold">Draft messages</h3>
+    {nodes.filter(n => n.type === "condition").map(node => (
+      <section key={node.id} className="space-y-2 rounded-xl border bg-card p-3 text-xs">
+        <strong>{node.title} &middot; Sample answers</strong>
+        {[...new Set(node.config.rules.map(rule => rule.field))].map(field =>
+          <label key={field} className="block">{field}
+            <input className="mt-1 block w-full rounded border bg-background p-2"
+              value={variables[field] ?? ""} onChange={e => setVariables({...variables, [field]: e.target.value})}/>
+          </label>)}
+        <p>Branch: {evaluateCondition(node, {variables}, {}) ? "Yes" : "No"}</p>
+      </section>
+    ))}
     {trace.length > 0 && <section className="rounded-xl border bg-card p-3 text-xs">
       <label>Simulated action outcomes
         <select className="my-2 block w-full rounded border bg-card p-2" value={outcome} onChange={e => setOutcome(e.target.value)}>

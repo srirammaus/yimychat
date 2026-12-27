@@ -146,6 +146,27 @@ def validate_publish(nodes, channel, ai_allowed=False):
         if kind == "delay" and (config.get("unit") not in ("minutes", "hours", "days")
                                 or not 1 <= config.get("amount", 0) <= 525600):
             raise HTTPException(422, "Set a positive delay in minutes, hours or days.")
+        if kind == "condition":
+            rules = config.get("rules")
+            if not isinstance(rules, list) or not rules or not isinstance(config.get("matchAll", True), bool):
+                raise HTTPException(422, "Add a condition rule.")
+            for rule in rules:
+                if not isinstance(rule, dict) or not isinstance(rule.get("field"), str) or not rule["field"].strip():
+                    raise HTTPException(422, "Enter a field for each condition.")
+                op = rule.get("operator")
+                if op not in ("contains", "equals", "not_equals", "starts_with", "is_set", "whole_word"):
+                    raise HTTPException(422, "Choose a supported condition operator.")
+                if op == "is_set":
+                    continue
+                values = rule.get("values", [rule.get("value")])
+                limit = rule.get("typos", 0)
+                if (not isinstance(values, list) or not values or
+                        any(not isinstance(v, str) or not v.strip() for v in values)):
+                    raise HTTPException(422, "Fill in or remove empty condition values.")
+                if (type(limit) is not int or limit not in (0, 1, 2) or
+                        rule.get("valueMode", "any") not in ("any", "all") or
+                        (limit and (op == "whole_word" or sum(map(len, values)) > 512))):
+                    raise HTTPException(422, "Use up to two typos and 512 total characters per fuzzy rule.")
         if kind == "message":
             blocks = config.get("blocks", [])
             if not blocks or any(b.get("kind") != "text" or not str(b.get("text") or "").strip()
